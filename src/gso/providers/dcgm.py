@@ -7,6 +7,13 @@ Values from dcgmi are 0-1 fractions and are emitted as percent.
 Each child runs a finite number of samples (about ``run_seconds``) and is respawned on a clean
 exit, so with the container form a killed client can leave the in-container ``dcgmi dmon``
 running for at most about ``run_seconds``.
+
+A child that fails (non-zero exit, a clean exit without data, or a failed spawn after the
+first) is retried with exponential backoff from ``retry_min_s`` to ``retry_max_s``, so a
+restarted DCGM container or host engine is picked up again without restarting gso. While
+retrying, ``.error`` holds the latest failure; it clears once rows flow again, and
+``.failures`` / ``.last_failure`` keep the history. Only the very first spawn failing (the
+dcgmi command cannot be run at all) or an internal reader error ends the provider.
 """
 
 from __future__ import annotations
@@ -66,6 +73,8 @@ class DcgmProvider:
         popen=subprocess.Popen,
         clock_ns=time.time_ns,
         run_seconds: float = 15.0,
+        retry_min_s: float = 1.0,
+        retry_max_s: float = 30.0,
     ) -> None:
         if interval_ms < _MIN_INTERVAL_MS:
             raise ValueError(
@@ -73,6 +82,10 @@ class DcgmProvider:
             )
         if not run_seconds > 0:
             raise ValueError(f"run_seconds must be > 0, got {run_seconds!r}")
+        if not 0 < retry_min_s <= retry_max_s:
+            raise ValueError(
+                f"need 0 < retry_min_s <= retry_max_s, got {retry_min_s!r}, {retry_max_s!r}"
+            )
         self.gpu_index = gpu_index
         self.gpu_uuid = gpu_uuid
         self._buffer = buffer
@@ -86,7 +99,11 @@ class DcgmProvider:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
+        self._retry_min_s = retry_min_s
+        self._retry_max_s = retry_max_s
         self.error: str | None = None
+        self.failures = 0
+        self.last_failure: str | None = None
 
     @property
     def running(self) -> bool:
@@ -135,6 +152,8 @@ class DcgmProvider:
                 self.error = "no DCGM profiling fields are supported on this device"
                 return
             self.error = None
+            self.failures = 0
+            self.last_failure = None
             self._stop.clear()
             proc = self._spawn_locked()
             if proc is None:
@@ -191,17 +210,38 @@ class DcgmProvider:
         except (OSError, ValueError, AttributeError):
             pass
 
+    def _fail(self, msg: str) -> None:
+        self.failures += 1
+        self.last_failure = msg
+        self.error = msg
+
     def _run(self, proc) -> None:
+        delay = self._retry_min_s
         try:
-            while proc is not None:
-                proc = self._consume(proc)
+            while not self._stop.is_set():
+                if proc is None:
+                    self._fail(self.error or "failed to start dcgmi")
+                    good = False
+                else:
+                    good = self._consume(proc)
+                    proc = None
+                if self._stop.is_set():
+                    break
+                if good:
+                    delay = self._retry_min_s
+                else:
+                    if self._stop.wait(delay):
+                        break
+                    delay = min(delay * 2, self._retry_max_s)
+                with self._lock:
+                    proc = self._spawn_locked()
         except Exception as e:  # noqa: BLE001 - reader must never die silently
             if not self._stop.is_set():
                 self.error = f"{type(e).__name__}: {e}"
             self._reap(proc if proc is not None else self._proc)
 
-    def _consume(self, proc):
-        """Read one child to its end. Returns the next child to read, or None to finish."""
+    def _consume(self, proc) -> bool:
+        """Read one child to its end. True if it exited cleanly after streaming rows."""
         tail: collections.deque[str] = collections.deque(maxlen=5)
         rows = 0
         it = iter(proc.stdout)
@@ -218,6 +258,8 @@ class DcgmProvider:
                     tail.append(line.strip())
                 continue
             rows += 1
+            if rows == 1:
+                self.error = None  # data flows again: any earlier failure is over
             self._emit(row)
         try:
             rc = proc.wait(timeout=2)
@@ -225,17 +267,17 @@ class DcgmProvider:
             rc = proc.poll()
         self._reap(proc)
         if self._stop.is_set():
-            return None
-        last = tail[-1] if tail else ""
+            return False
         if rc == 0 and rows > 0:
-            with self._lock:
-                return self._spawn_locked()
-        if rc == 0:
-            msg = "dcgmi stream ended without data"
-        else:
-            msg = f"dcgmi exited with code {rc}"
-        self.error = f"{msg}: {last}" if last else msg
-        return None
+            return True
+        last = tail[-1] if tail else ""
+        msg = (
+            "dcgmi stream ended without data"
+            if rc == 0
+            else f"dcgmi exited with code {rc}"
+        )
+        self._fail(f"{msg}: {last}" if last else msg)
+        return False
 
     def stop(self) -> None:
         with self._lock:

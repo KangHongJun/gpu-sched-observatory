@@ -1,6 +1,7 @@
 import time
+from types import SimpleNamespace
 
-from gso.bench.telemetry import NvmlDcgmTelemetry, mean_in_window
+from gso.bench.telemetry import NvmlDcgmTelemetry, dcgm_error_lines, mean_in_window
 from gso.record import Quality, Record, Scope, unsupported
 from tests.fakes import FakeNvml
 
@@ -132,3 +133,17 @@ def test_no_filter_means_no_foreign_check():
     time.sleep(0.05)
     t.stop()
     assert t.foreign_in_window(0, 2**62) == 0
+
+
+def test_dcgm_error_lines():
+    ok = SimpleNamespace(error=None, failures=0, last_failure=None)
+    assert dcgm_error_lines(ok) == []
+    down = SimpleNamespace(
+        error="dcgmi exited with code 1", failures=3, last_failure="x"
+    )
+    assert dcgm_error_lines(down) == ["DCGM: dcgmi exited with code 1"]
+    healed = SimpleNamespace(
+        error=None, failures=2, last_failure="dcgmi exited with code 137"
+    )
+    (line,) = dcgm_error_lines(healed)
+    assert "recovered after 2" in line and "gap" in line and "137" in line

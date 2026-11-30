@@ -84,6 +84,8 @@ class FakePopen:
 def make(popen, supported=ALL, **kw):
     buf = RingBuffer(10_000)
     kw.setdefault("clock_ns", iter(range(1, 10**9)).__next__)
+    kw.setdefault("retry_min_s", 0.01)
+    kw.setdefault("retry_max_s", 0.04)
     p = DcgmProvider(0, "GPU-test", buf, supported, popen=popen, **kw)
     return p, buf
 
@@ -247,9 +249,11 @@ def test_child_failure_sets_error():
     fp = FakePopen(lines=["\n", ERR], returncode=1)
     p, buf = make(fp)
     p.start()
-    assert wait_until(lambda: not p.running and p.error is not None)
+    assert wait_until(lambda: p.error is not None)
     assert "1" in p.error and "Feature not supported" in p.error
     assert len(buf) == 0
+    assert p.running  # keeps retrying with backoff
+    p.stop()
     assert not p.running
 
 
@@ -333,23 +337,101 @@ def test_respawn_after_clean_exit():
     assert fp.procs[1].terminated
 
 
-def test_no_respawn_after_nonzero_exit():
-    fp = FakePopen(lines=DATA_ROWS[:1], returncode=3)
-    p, _ = make(fp)
+def test_respawn_after_nonzero_exit_and_recover():
+    # container restart mid-run: child dies with 137, the next child streams again
+    fp = FakePopen(
+        seq=[
+            {"lines": DATA_ROWS[:1], "returncode": 137},
+            {"lines": ["Error: connection refused\n"], "returncode": 1},
+            {"lines": DATA_ROWS[:2], "block": True},
+        ]
+    )
+    p, buf = make(fp)
     p.start()
-    assert wait_until(lambda: not p.running)
-    assert len(fp.calls) == 1
-    assert p.error and "3" in p.error
+    assert wait_until(lambda: len(fp.calls) == 3)
+    assert wait_until(lambda: len(buf) == 15)
+    assert p.error is None  # cleared once data flows again
+    assert p.failures == 2
+    assert "connection refused" in p.last_failure and "1" in p.last_failure
+    assert p.running
+    p.stop()
+    assert not p.running and len(fp.calls) == 3
+
+
+def test_retry_backoff_grows_and_caps():
+    fp = FakePopen(lines=[ERR], returncode=1)
+    p, _ = make(fp, retry_min_s=0.05, retry_max_s=0.1)
+    t0 = time.monotonic()
+    p.start()
+    assert wait_until(lambda: len(fp.calls) >= 4, timeout=3)
+    elapsed = time.monotonic() - t0
+    p.stop()
+    assert elapsed >= 0.05 + 0.1 + 0.1 - 0.02  # 0.05, then doubled and capped at 0.1
+    assert not p.running
+
+
+def test_backoff_resets_after_good_run():
+    fp = FakePopen(
+        seq=[
+            {"lines": [ERR], "returncode": 1},
+            {"lines": [ERR], "returncode": 1},
+            {"lines": DATA_ROWS[:1], "returncode": 0},
+            {"lines": [ERR], "returncode": 1},
+            {"block": True},
+        ]
+    )
+    p, _ = make(fp, retry_min_s=0.02, retry_max_s=5.0)
+    p.start()
+    # without a reset the 4th wait would be 0.08 s; with it, 0.02 s
+    assert wait_until(lambda: len(fp.calls) == 5, timeout=1.0)
+    p.stop()
+
+
+def test_stop_during_backoff_is_prompt():
+    fp = FakePopen(lines=[ERR], returncode=1)
+    p, _ = make(fp, retry_min_s=10.0, retry_max_s=10.0)
+    p.start()
+    assert wait_until(lambda: p.error is not None)
+    t = time.monotonic()
+    p.stop()
+    assert time.monotonic() - t < 1.0
+    assert not p.running and len(fp.calls) == 1
+
+
+def test_spawn_failure_inside_loop_is_retried():
+    calls = []
+    inner = FakePopen(
+        seq=[{"lines": DATA_ROWS[:1], "returncode": 137}, {"block": True}]
+    )
+
+    def flaky(argv, **kw):
+        calls.append(argv)
+        if len(calls) == 2:
+            raise OSError("docker: daemon restarting")
+        return inner(argv, **kw)
+
+    p, _ = make(flaky)
+    p.start()
+    assert wait_until(lambda: len(calls) == 3)
+    assert p.failures == 2 and p.running
+    p.stop()
+
+
+def test_retry_bounds_validated():
+    with pytest.raises(ValueError):
+        DcgmProvider(0, "u", RingBuffer(10), ALL, retry_min_s=0)
+    with pytest.raises(ValueError):
+        DcgmProvider(0, "u", RingBuffer(10), ALL, retry_min_s=2, retry_max_s=1)
 
 
 def test_exit_zero_without_data_is_error():
     fp = FakePopen(lines=["#Entity 1001\n", "ID\n", "something odd\n"], returncode=0)
     p, buf = make(fp)
     p.start()
-    assert wait_until(lambda: not p.running)
-    assert len(fp.calls) == 1
+    assert wait_until(lambda: p.error is not None)
     assert p.error and "without data" in p.error and "something odd" in p.error
     assert len(buf) == 0
+    p.stop()
 
 
 def test_stop_while_first_child_blocking_no_second_spawn():
@@ -382,6 +464,7 @@ def test_error_uses_last_output_line():
     )
     p, _ = make(fp)
     p.start()
-    assert wait_until(lambda: not p.running)
+    assert wait_until(lambda: p.error is not None)
     assert "real problem" in p.error and "2" in p.error
     assert "WARNING" not in p.error
+    p.stop()

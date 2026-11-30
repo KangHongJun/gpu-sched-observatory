@@ -45,6 +45,17 @@ def mean_in_window(
     return sum(vals) / len(vals) if vals else None
 
 
+def dcgm_error_lines(dcgm) -> list[str]:
+    """Telemetry error lines for a stopped DCGM provider, including outages it recovered from."""
+    if dcgm.error:
+        return [f"DCGM: {dcgm.error}"]
+    failures = getattr(dcgm, "failures", 0)
+    if failures:
+        msg = f"recovered after {failures} failed run(s), with a gap in the data"
+        return [f"DCGM: {msg}; last: {dcgm.last_failure}"]
+    return []
+
+
 class NvmlDcgmTelemetry:
     def __init__(
         self,
@@ -208,8 +219,7 @@ class NvmlDcgmTelemetry:
         self._stop.set()
         if self._dcgm is not None:
             self._dcgm.stop()
-            if self._dcgm.error:
-                self.errors.append(f"DCGM: {self._dcgm.error}")
+            self.errors.extend(dcgm_error_lines(self._dcgm))
         if self._thread is not None:
             self._thread.join(timeout=5)
         if self._inited:
