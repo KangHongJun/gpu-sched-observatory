@@ -76,6 +76,13 @@ def K(name, start, end, pid=1):
         ),
         ("void at::native::index_select_large_index<float>", "copy/layout"),
         ("void nvjpeg::decode_kernel<...>", "other"),
+        (
+            (
+                "void at::native::vectorized_elementwise_kernel<(int)4, void "
+                "at::native::converting_copy_kernel_cuda<c10::BFloat16, float>>"
+            ),
+            "copy/layout",
+        ),
     ],
 )
 def test_categorize(name, cat):
@@ -103,6 +110,14 @@ def test_categorize(name, cat):
         (
             "void gemv2T_kernel_val<int, int, float, float, float, 128, 16, 4, 4>",
             "unknown",
+        ),
+        # real names from an A5000 capture
+        ("ampere_bf16_s1688gemm_bf16_128x128_ldg8_f2f_stages_32x1_nn", "tensor"),
+        ("ampere_sgemm_128x64_tn", "fp32"),
+        # SIMT cuDNN kernel with bf16 inputs: the SIMT marker wins over the data type
+        (
+            "void implicit_convolve_sgemm<__nv_bfloat16, __nv_bfloat16, int, 1024, 5, 5>",
+            "fp32",
         ),
     ],
 )
@@ -156,6 +171,7 @@ def test_breakdown_shares_tensor_and_top():
     top = b["top_kernels"]
     assert top[0]["name"].startswith("ampere_bf16") and top[0]["precision"] == "tensor"
     assert top[-1]["count"] == 2 and top[-1]["category"] == "elementwise"
+    assert top[-1]["precision"] is None  # precision is only given for matrix kernels
     assert b["memory_ops"] == [
         {
             "kind": "memcpy HtoD",

@@ -120,15 +120,20 @@ def _with_memcpy(tmp_path):
     ).fetchone()
     c.execute(
         "CREATE TABLE CUPTI_ACTIVITY_KIND_MEMCPY (start INT, end INT, deviceId INT,"
-        " globalPid INT, copyKind INT, bytes INT)"
+        " globalPid INT, copyKind INT, srcKind INT, dstKind INT, bytes INT)"
     )
-    c.execute("CREATE TABLE ENUM_CUDA_MEMCPY_OPER (id INT, name TEXT)")
-    c.execute("INSERT INTO ENUM_CUDA_MEMCPY_OPER VALUES (1, 'CUDA_MEMCPY_OPER_HTOD')")
-    rows = [(start - 2000, start - 1000, dev, gpid, 1, 1 << 20)] * 2
-    rows.append(
-        (start - 900, start - 800, dev + 5, gpid, 1, 8)
-    )  # another device: excluded
-    c.executemany("INSERT INTO CUPTI_ACTIVITY_KIND_MEMCPY VALUES (?,?,?,?,?,?)", rows)
+    c.execute("CREATE TABLE ENUM_CUDA_MEMCPY_OPER (id INT, name TEXT, label TEXT)")
+    c.execute(
+        "INSERT INTO ENUM_CUDA_MEMCPY_OPER VALUES (1, 'CUDA_MEMCPY_KIND_HTOD', 'Host-to-Device')"
+    )
+    c.execute("CREATE TABLE ENUM_CUDA_MEM_KIND (id INT, name TEXT, label TEXT)")
+    c.execute("INSERT INTO ENUM_CUDA_MEM_KIND VALUES (0, 'X', 'Pageable')")
+    rows = [(start - 2000, start - 1000, dev, gpid, 1, 0, 2, 1 << 20)] * 2
+    # another device: excluded
+    rows.append((start - 900, start - 800, dev + 5, gpid, 1, 0, 2, 8))
+    c.executemany(
+        "INSERT INTO CUPTI_ACTIVITY_KIND_MEMCPY VALUES (?,?,?,?,?,?,?,?)", rows
+    )
     c.execute(
         "CREATE TABLE CUPTI_ACTIVITY_KIND_MEMSET (start INT, end INT, deviceId INT,"
         " globalPid INT, bytes INT)"
@@ -145,10 +150,10 @@ def _with_memcpy(tmp_path):
 def test_launched_memory_ops(tmp_path):
     s = build_summary(_with_memcpy(tmp_path), gpu=1, mode="launched", masked=True)
     ops = {m["kind"]: m for m in s["kernel_breakdown"]["memory_ops"]}
-    assert set(ops) == {"memcpy HTOD", "memset"}
-    assert ops["memcpy HTOD"]["count"] == 2
-    assert ops["memcpy HTOD"]["bytes"] == 2 << 20
-    assert ops["memcpy HTOD"]["time_ms"] == pytest.approx(0.002)
+    assert set(ops) == {"memcpy Host-to-Device (Pageable)", "memset"}
+    assert ops["memcpy Host-to-Device (Pageable)"]["count"] == 2
+    assert ops["memcpy Host-to-Device (Pageable)"]["bytes"] == 2 << 20
+    assert ops["memcpy Host-to-Device (Pageable)"]["time_ms"] == pytest.approx(0.002)
 
 
 def test_launched_other_gpu_excludes_kernels():

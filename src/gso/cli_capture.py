@@ -261,7 +261,7 @@ def format_breakdown_lines(b: dict | None, name_width: int = 90) -> list[str]:
         if len(name) > name_width:
             name = name[: name_width - 1] + "…"
         lines.append(
-            f"  {_pct(t['share']):>6}  {t['category']:<12} {t['precision']:<7} "
+            f"  {_pct(t['share']):>6}  {t['category']:<12} {t['precision'] or '-':<7} "
             f"{t['count']:>7}x  {name}"
         )
     lines += [f"note: {n}" for n in b["notes"]]

@@ -41,6 +41,7 @@ _RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "conv",
         ("conv", "fprop", "dgrad", "wgrad", "winograd", "cudnn::cnn", "implicit_gemm"),
+        # "conv" must not match "convert" (e.g. at::native::converting_copy_kernel)
     ),
     (
         "norm",
@@ -77,26 +78,32 @@ _RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("elementwise", ("elementwise", "pointwise", "triton_poi")),
 )
 
-_TENSOR_TOKENS = (
-    "tensorop",
-    "hmma",
-    "imma",
-    "wmma",
-    "bf16",
-    "fp16",
-    "f16",
-    "half",
-    "bfloat16",
-    "tf32",
-)
+# Checked in this order: an explicit tensor-core marker, then an explicit SIMT marker
+# (a SIMT kernel may still take bf16 inputs, e.g. cuDNN implicit_convolve_sgemm<bfloat16>),
+# then a half-precision data type, which on matrix kernels means tensor cores.
+_TENSOR_TOKENS = ("tensorop", "hmma", "imma", "wmma", "tf32")
 _TENSOR_RE = re.compile(r"[hsi]\d{3,5}gemm")
 _FP32_TOKENS = ("sgemm", "simt")
+_HALF_TOKENS = ("bf16", "fp16", "f16", "half", "bfloat16")
+
+
+_RULE_RES = tuple(
+    (
+        cat,
+        re.compile(
+            "|".join(
+                r"conv(?!ert)" if sub == "conv" else re.escape(sub) for sub in subs
+            )
+        ),
+    )
+    for cat, subs in _RULES
+)
 
 
 def categorize(name: str) -> str:
     n = name.lower()
-    for cat, subs in _RULES:
-        if any(s in n for s in subs):
+    for cat, rx in _RULE_RES:
+        if rx.search(n):
             return cat
     return "other"
 
@@ -109,6 +116,8 @@ def precision(name: str) -> str:
         return "tensor"
     if any(t in n for t in _FP32_TOKENS):
         return "fp32"
+    if any(t in n for t in _HALF_TOKENS):
+        return "tensor"
     return "unknown"
 
 
@@ -176,7 +185,7 @@ def breakdown(kernels: Sequence[KernelInterval], mem_ops: Sequence[MemOp]) -> di
         {
             "name": name,
             "category": categorize(name),
-            "precision": precision(name),
+            "precision": precision(name) if categorize(name) in MATRIX else None,
             "count": n,
             "time_ms": t / 1e6,
             "share": _share(t, total),
