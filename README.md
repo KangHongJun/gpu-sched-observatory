@@ -104,6 +104,7 @@ uv run gso live --gpu 0
 uv run gso live --gpu 0 --interval 1.0 --dcgm-interval-ms 100
 uv run gso live --gpu 0 --bench-dir results/run1      # enables the F5 Compare view
 uv run gso live --gpu 0 --headless --duration 60 --export metrics.jsonl
+uv run gso live --gpu 0 --headless --export obs.jsonl --rotate 3600   # until Ctrl-C/SIGTERM
 ```
 
 - `--interval` is the refresh period (default 1 s, at least 0.1). `--dcgm-interval-ms`
@@ -112,9 +113,17 @@ uv run gso live --gpu 0 --headless --duration 60 --export metrics.jsonl
 - `--export PATH` writes metric records as `.jsonl` or `.csv`. In the interactive screen the
   file is written when you quit and holds the last 5 minutes at most. With `--headless`
   it is streamed for the whole run.
-- `--headless --duration SECONDS` runs without the screen. Exit codes: 0 records written,
-  1 nothing written, 2 usage error, 3 write error (data kept in `PATH.partial`), 130
-  interrupted.
+- `--headless` runs without the screen, for `--duration SECONDS` or, without it, until
+  Ctrl-C or SIGTERM. Both end the run in an orderly way and the export is still committed.
+  Exit codes: 0 records written, 1 nothing written, 2 usage error, 3 write error (data kept
+  in `PATH.partial`), 130 interrupted (Ctrl-C or SIGTERM).
+- For long runs:
+  - **`--rotate SECONDS`** starts a new numbered file every SECONDS: `obs-0001.jsonl`,
+    `obs-0002.jsonl` and so on. Each finished part is complete on disk. A restarted run
+    continues the numbering and never overwrites earlier parts.
+  - **A run that is killed** (`kill -9`, power loss) leaves its data, flushed every second,
+    in `PATH.partial`. The next run with the same path moves it to `PATH.partial.1` (the
+    first free number) instead of overwriting it.
 - On an MPS GPU the CTX SW/s column reads `N/A (MPS)` (see Limitations).
 
 ### `gso capture`
