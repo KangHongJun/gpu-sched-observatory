@@ -20,6 +20,7 @@ are estimates and the tool says so on screen.
 | `gso capture` | One on-demand Nsight Systems capture (5 to 10 s). Writes a JSON summary and a text timeline of context intervals. |
 | `gso bench` | An MPS A/B benchmark of two workloads on one GPU under five MPS conditions. |
 | `gso compare` | A comparison report (terminal and optional markdown) of a `gso bench` run. |
+| `gso report` | A summary (terminal and optional HTML) of one or more `gso live --export` JSONL files. |
 
 ### Screens
 
@@ -175,6 +176,32 @@ uv run gso compare out/bench1 --md out/bench1/report.md
 Reads `results.jsonl` (and `run.json`) and prints the report. Only repetitions that are ok
 and fair enter the statistics; excluded ones are counted. Unknown values are `N/A`. The
 same report is shown in the F5 view of `gso live --bench-dir`.
+
+### `gso report`
+
+```bash
+# observe without a screen, then summarize
+uv run gso live --gpu 1 --headless --duration 1800 --export out/obs.jsonl
+uv run gso report out/obs.jsonl --html out/obs.html
+
+# an observation split over several files (e.g. after a restart) is stitched by time
+uv run gso report out/obs1.jsonl out/obs2.jsonl.partial
+```
+
+Prints, and with `--html` writes as a self-contained page with charts:
+
+- means over the active window, which runs from the first to the last process sample
+- each process's lifetime, memory peak and mean SM util
+- phases, estimated from steps in total device memory (`--phase-mib`, default 256;
+  `--phase-min-s`, default 20)
+- N/A sample counts
+
+Processes are shown as `process A`, `process B`, ... because an export can hold other
+users' PIDs. `--show-pids` shows the PIDs. Several files are stitched by time: a file that
+starts later wins from its first sample on, whatever the argument order. A `.partial` file
+from an interrupted run is accepted, and a torn last line is skipped and counted. Exit
+codes: 0 done, 2 usage error (no readable records, several GPUs without `--uuid`), 3 cannot
+write `--html`.
 
 ## Example results
 
