@@ -328,9 +328,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="benchmark results directory (from `gso bench`) shown in the F5 Compare view",
     )
-    from gso import cli_bench, cli_capture, cli_compare
+    from gso import cli_analyze, cli_bench, cli_capture, cli_compare
 
     cli_capture.add_parser(sub)
+    cli_analyze.add_parser(sub)
     cli_bench.add_parser(sub)
     cli_compare.add_parser(sub)
     return parser
@@ -393,6 +394,10 @@ def main(
 
         cli_bench.validate(parser, args)
         return cli_bench.run(args)
+    if args.command == "analyze":
+        from gso import cli_analyze
+
+        return cli_analyze.run(args)
     if args.command == "compare":
         from gso import cli_compare
 

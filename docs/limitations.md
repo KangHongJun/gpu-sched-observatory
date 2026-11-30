@@ -94,6 +94,15 @@ without root. Nothing was re-verified on other GPUs, drivers or nsys versions.
 - **Kernel queue delay is not available.** The kernel table has start and end times only.
   gso shows API-call-to-kernel-start delay as an estimate, which is not submission-to-start
   and mixes in earlier kernels when work is asynchronous.
+- **The kernel breakdown reads kernel names, not hardware counters.**
+  - Category and tensor-core use are matched from substrings of the demangled name. A
+    kernel named unlike the rules (custom CUDA, new library versions) lands in `other` or
+    `unknown`.
+  - Attention that runs through the math path (matmul plus softmax) is counted as gemm and
+    softmax, not attention. gso adds a note when it sees softmax but no attention kernel.
+  - Category shares are of summed kernel time. With concurrent streams this sum can exceed
+    wall time.
+  - To see whether tensor cores are actually busy, use DCGM Tensor Active in `gso live`.
 - **Dropped events.** nsys writes no dedicated loss counter. gso reads the diagnostic
   messages and sequence-number gaps it can find. "No gap found" is not proof that nothing
   was dropped.

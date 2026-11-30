@@ -17,7 +17,8 @@ are estimates and the tool says so on screen.
 |---|---|
 | `gso doctor` | What can be measured on this machine: GPUs, driver, MIG, DCGM, nsys, root, MPS. |
 | `gso live` | A terminal screen for one GPU: DCGM bars (GR Engine, SM Active, SM Occupancy, Tensor Active, DRAM Active), NVDEC, temperature and power, a per-process table, 60 s history. `F2` metrics, `F3` timeline, `F4` capture, `F5` compare. |
-| `gso capture` | One on-demand Nsight Systems capture (5 to 10 s). Writes a JSON summary and a text timeline of context intervals. |
+| `gso capture` | One on-demand Nsight Systems capture (5 to 10 s). Writes a JSON summary and a text timeline of context intervals. A launched capture adds a kernel breakdown. |
+| `gso analyze` | The same report for an nsys file captured elsewhere (another account, a container). |
 | `gso bench` | An MPS A/B benchmark of two workloads on one GPU under five MPS conditions. |
 | `gso compare` | A comparison report (terminal and optional markdown) of a `gso bench` run. |
 
@@ -132,6 +133,37 @@ Writes `summary.json`, `timeline.txt` and `capture.sqlite` (and `capture.nsys-re
 `--keep-rep`). `--end-target` ends the launched command when the capture ends. Exit codes:
 0 done, 2 usage error, 3 write error, 4 nsys not available, 5 capture failed, 130
 interrupted.
+
+A launched capture also prints a **kernel breakdown** (`kernel_breakdown` in
+`summary.json`):
+
+- kernel time by category: attention, gemm, conv, norm, softmax, reduce, copy/layout,
+  elementwise, other
+- for matrix kernels (attention, gemm, conv), the share that runs on tensor cores (half,
+  bf16, tf32, int8) versus FP32 SIMT
+- the attention share, which is the most a faster attention kernel could save
+- memory copies and memsets
+- GPU busy time and idle gaps of 1 ms or more between the first and the last GPU operation
+- the top kernels by time
+
+Category and precision come from kernel names only, so they are estimates. A name that no
+rule matches counts as `other` or `unknown`, not as a guess.
+
+### `gso analyze`
+
+```bash
+# where the workload runs (another account, a container):
+nsys profile -t cuda --duration 10 -o pe python run_pe.py
+# here:
+uv run gso analyze pe.nsys-rep            # or pe.sqlite from `nsys export --type sqlite`
+uv run gso analyze pe.sqlite --gpu 1 --out out/pe
+```
+
+Prints the `gso capture` report, kernel breakdown included, for a file gso did not capture
+itself. GPU numbers are the ones recorded in the file. Without `--gpu`, it uses the GPU that
+ran kernels. If several GPUs did, `--gpu` is required. Reading a `.nsys-rep` needs `nsys`
+installed here. Exit codes: 0 done, 2 usage error, 3 write error, 4 nsys not available, 5
+the file could not be exported or read.
 
 ### `gso bench`
 

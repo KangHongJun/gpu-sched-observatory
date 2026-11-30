@@ -25,6 +25,7 @@ __all__ = [
     "IntervalStats",
     "KernelInterval",
     "KernelLoadStats",
+    "MemOp",
     "capture_window",
     "ctx_intervals",
     "ctx_intervals_with_stats",
@@ -32,6 +33,7 @@ __all__ = [
     "load_ctx_events",
     "load_kernels",
     "load_kernels_with_stats",
+    "load_mem_ops",
     "raw_counts",
 ]
 
@@ -102,6 +104,23 @@ class KernelInterval:
     api_start_ns: int | None
     name: str
     short_name: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class MemOp:
+    """One ``CUPTI_ACTIVITY_KIND_MEMCPY`` or ``..._MEMSET`` row.
+
+    ``kind`` is ``memcpy <direction>`` (from ``ENUM_CUDA_MEMCPY_OPER`` without its
+    ``CUDA_MEMCPY_OPER_`` prefix, or ``kind <n>`` without the enum table) or ``memset``.
+    ``device_id`` is the CUDA device number inside the process, like ``KernelInterval``.
+    """
+
+    pid: int | None
+    device_id: int
+    start_ns: int
+    end_ns: int
+    kind: str
+    bytes: int | None
 
 
 @dataclass(frozen=True)
@@ -277,6 +296,39 @@ def load_kernels_with_stats(
             )
         )
     return out, KernelLoadStats(kernels=len(out), ambiguous_api_matches=ambiguous)
+
+
+def load_mem_ops(path: Path | str) -> list[MemOp]:
+    """Memory copies and memsets, ordered by start. ``[]`` when neither table exists."""
+    out: list[MemOp] = []
+    with _open(path) as conn:
+        tables = _tables(conn)
+        if "CUPTI_ACTIVITY_KIND_MEMCPY" in tables:
+            if "ENUM_CUDA_MEMCPY_OPER" in tables:
+                sql = (
+                    "SELECT m.globalPid, m.deviceId, m.start, m.end, m.copyKind, n.name,"
+                    " m.bytes FROM CUPTI_ACTIVITY_KIND_MEMCPY m"
+                    " LEFT JOIN ENUM_CUDA_MEMCPY_OPER n ON n.id = m.copyKind"
+                )
+            else:
+                sql = (
+                    "SELECT globalPid, deviceId, start, end, copyKind, NULL, bytes"
+                    " FROM CUPTI_ACTIVITY_KIND_MEMCPY"
+                )
+            for gpid, dev, start, end, ck, name, nbytes in conn.execute(sql):
+                kind = name.removeprefix("CUDA_MEMCPY_OPER_") if name else f"kind {ck}"
+                out.append(
+                    MemOp(pid_of(gpid), dev, start, end, f"memcpy {kind}", nbytes)
+                )
+        if "CUPTI_ACTIVITY_KIND_MEMSET" in tables:
+            sql = (
+                "SELECT globalPid, deviceId, start, end, bytes"
+                " FROM CUPTI_ACTIVITY_KIND_MEMSET"
+            )
+            for gpid, dev, start, end, nbytes in conn.execute(sql):
+                out.append(MemOp(pid_of(gpid), dev, start, end, "memset", nbytes))
+    out.sort(key=lambda m: (m.start_ns, m.end_ns))
+    return out
 
 
 def capture_window(path: Path | str) -> tuple[int, int]:

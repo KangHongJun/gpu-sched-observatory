@@ -25,12 +25,14 @@ from gso.analysis.intervals import (
     switch_rate_by_gpu,
     switch_rate_is_lower_bound_by_gpu,
 )
+from gso.analysis.kernels import breakdown
 from gso.trace.nsys_sqlite import (
     capture_window,
     ctx_intervals,
     dropped_hints,
     load_ctx_events,
     load_kernels_with_stats,
+    load_mem_ops,
     pid_of,
     raw_counts,
 )
@@ -165,6 +167,14 @@ def build_report(
             "pids": None,
         }
     overlap = interprocess_overlap(by_pid, w0, w1) if has_window else None
+    kernel_breakdown = None
+    if measured:
+        mem = [
+            m
+            for m in load_mem_ops(path)
+            if m.pid is not None and gmap.get((m.pid, m.device_id)) == gpu
+        ]
+        kernel_breakdown = breakdown(mine, mem)
 
     notes = _notes(mode, masked, lower, rate is None and masked_restores > 0)
     if unresolved:
@@ -188,6 +198,7 @@ def build_report(
             "per_context": per_context,
         },
         "kernel": kernel,
+        "kernel_breakdown": kernel_breakdown,
         "interprocess_overlap": overlap,
         "dropped_hints": dropped_hints(path),
         "raw_counts": counts,

@@ -207,8 +207,64 @@ def format_summary_lines(s: dict) -> list[str]:
         f"launch-to-start p50 (CUDA API call start -> kernel start, estimate): "
         f"{_ms(k['launch_to_start_ms']['p50_ms'])}"
     )
+    lines += format_breakdown_lines(s.get("kernel_breakdown"))
     lines += [f"note: {n}" for n in s["notes"]]
     lines += [f"warning: dropped: {h}" for h in s["dropped_hints"]]
+    return lines
+
+
+def _mb(b) -> str:
+    return NA if b is None else f"{b / 1e6:.1f} MB"
+
+
+def format_breakdown_lines(b: dict | None, name_width: int = 90) -> list[str]:
+    """Kernel time by category, matrix precision, attention share, memory ops, top kernels.
+    Empty when there is no breakdown (global capture, or no kernel data)."""
+    if not b or b["kernel_time_ms"] is None:
+        return []
+    g = b["gpu"]
+    lines = [
+        (
+            f"kernel time: {b['kernel_time_ms']:.1f} ms in {b['kernels']} kernels "
+            f"(sum of kernel durations; overlapping streams can exceed wall time)"
+        ),
+        (
+            f"GPU busy (kernels + memory ops, first start -> last end over "
+            f"{_ms(g['span_ms'])}): {_pct(g['busy_share'])}; idle in gaps >= 1 ms: "
+            f"{_pct(g['long_gap_share'])} ({g['long_gaps']} gaps), "
+            f"gap p50 {_ms(g['gaps']['p50_ms'])}"
+        ),
+        "kernel time by category (from kernel names, estimate):",
+    ]
+    for c in b["categories"]:
+        lines.append(
+            f"  {c['category']:<12} {_pct(c['share']):>6}  {c['time_ms']:>10.1f} ms  "
+            f"{c['count']} kernels"
+        )
+    mp = b["matrix_precision"]
+    lines.append(
+        f"matrix kernels (attention + gemm + conv, {mp['matrix_time_ms']:.1f} ms): "
+        f"tensor core {_pct(mp['tensor_share'])}, fp32 {_pct(mp['fp32_share'])}, "
+        f"unknown {_pct(mp['unknown_share'])} (from kernel names, estimate)"
+    )
+    lines.append(
+        f"attention kernels: {_pct(b['attention_upper_bound_share'])} of kernel time "
+        "(the most a faster attention kernel could save)"
+    )
+    for m in b["memory_ops"]:
+        lines.append(
+            f"memory op {m['kind']}: {m['count']} ops, {m['time_ms']:.1f} ms, {_mb(m['bytes'])}"
+        )
+    lines.append("top kernels by time:")
+    for t in b["top_kernels"]:
+        name = t["name"]
+        if len(name) > name_width:
+            name = name[: name_width - 1] + "…"
+        lines.append(
+            f"  {_pct(t['share']):>6}  {t['category']:<12} {t['precision']:<7} "
+            f"{t['count']:>7}x  {name}"
+        )
+    lines += [f"note: {n}" for n in b["notes"]]
     return lines
 
 
