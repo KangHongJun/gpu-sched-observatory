@@ -83,7 +83,8 @@ def test_dcgm_available_path():
     caps = det(which=any_which, run=run)
     assert caps.dcgm.available is True
     assert caps.dcgm.fields == {i: True for i in (1001, 1002, 1003, 1004, 1005)}
-    assert run.argvs[0] == ["dcgmi", "profile", "-l", "-i", "0"]
+    assert run.argvs[0] == ["dcgmi", "discovery", "-l"]
+    assert run.argvs[-1] == ["dcgmi", "profile", "-l", "-i", "0"]
     assert run.kwargs[0]["timeout"] == 5
 
 
@@ -114,7 +115,7 @@ def test_dcgm_gpu_index_passed():
         dcgmi_cmd=DOCKER_CMD,
         dcgm_gpu_index=0,
     )
-    argv = run.argvs[0]
+    argv = run.argvs[-1]
     assert argv[:4] == DOCKER_CMD
     assert argv[argv.index("-i") + 1] == "0"
 
@@ -122,7 +123,7 @@ def test_dcgm_gpu_index_passed():
 def test_dcgm_default_index_is_first_gpu_host_index():
     run = fake_run(stdout=PROFILE_TEXT)
     det(nvml=FakeNvml(gpus=[{}, {}]), which=any_which, run=run)
-    assert run.argvs[0][-1] == "0"
+    assert run.argvs[-1][-1] == "0"
 
 
 @pytest.mark.parametrize("exc", [FileNotFoundError, OSError])
@@ -352,3 +353,98 @@ def test_per_device_non_nvml_exception_skips():
 
 def test_nvml_error_none_when_all_ok():
     assert det(nvml=FakeNvml(gpus=[{}, {}])).nvml_error is None
+
+
+# --- DCGM GPU id mapping ------------------------------------------------------
+DISCOVERY_TEXT = (
+    Path(__file__).parent / "fixtures" / "dcgmi_discovery_l_3gpu.txt"
+).read_text()
+U = [f"GPU-aaaaaaa{i}-0000-0000-0000-00000000000{i}" for i in range(3)]
+# A container that was given only host GPU 2 lists it as its GPU 0.
+SUBSET_TEXT = (
+    "1 GPU found.\n"
+    "+--------+------------------------------+\n"
+    "| GPU ID | Device Information           |\n"
+    "+--------+------------------------------+\n"
+    "| 0      | Name: NVIDIA RTX A5000       |\n"
+    "|        | PCI Bus ID: 00000000:30:00.0 |\n"
+    f"|        | Device UUID: {U[2]} |\n"
+    "+--------+------------------------------+\n"
+)
+
+
+def three_gpus():
+    return FakeNvml(gpus=[{"uuid": u} for u in U])
+
+
+def test_parse_discovery_fixture():
+    assert capability.parse_discovery(DISCOVERY_TEXT) == {U[0]: 0, U[1]: 1, U[2]: 2}
+    assert capability.parse_discovery(SUBSET_TEXT) == {U[2]: 0}
+    assert capability.parse_discovery(PROFILE_TEXT) == {}
+    assert capability.parse_discovery("") == {}
+
+
+def test_target_gpu_is_matched_by_uuid():
+    run = fake_run(results=[(0, SUBSET_TEXT, ""), (0, PROFILE_TEXT, "")])
+    caps = det(nvml=three_gpus(), which=any_which, run=run, gpu_index=2)
+    assert run.argvs[0] == ["dcgmi", "discovery", "-l"]
+    assert run.argvs[1] == ["dcgmi", "profile", "-l", "-i", "0"]
+    d = caps.dcgm
+    assert d.available and d.gpu_index == 0 and d.index_source == "matched by UUID"
+    assert d.gpu_map == {U[2]: 0} and d.warning is None
+    assert capability.dcgm_index_for(caps, 2, None) == 0
+
+
+def test_target_gpu_not_listed_by_dcgm_is_unavailable():
+    run = fake_run(results=[(0, SUBSET_TEXT, ""), (0, PROFILE_TEXT, "")])
+    caps = det(nvml=three_gpus(), which=any_which, run=run, gpu_index=1)
+    assert caps.dcgm.available is False
+    assert "does not list host GPU 1" in caps.dcgm.reason
+    assert U[1] in caps.dcgm.reason and "--dcgm-gpu-index" in caps.dcgm.reason
+    assert len(run.argvs) == 1  # no profile probe on some other GPU
+
+
+def test_explicit_index_wins_but_a_mismatch_is_warned():
+    run = fake_run(results=[(0, DISCOVERY_TEXT, ""), (0, PROFILE_TEXT, "")])
+    caps = det(
+        nvml=three_gpus(), which=any_which, run=run, gpu_index=2, dcgm_gpu_index=1
+    )
+    d = caps.dcgm
+    assert d.available and d.gpu_index == 1 and d.index_source == "--dcgm-gpu-index"
+    assert run.argvs[1][-1] == "1"
+    assert "--dcgm-gpu-index 1" in d.warning and "GPU 2" in d.warning
+    ok = det(
+        nvml=three_gpus(),
+        which=any_which,
+        run=fake_run(results=[(0, DISCOVERY_TEXT, ""), (0, PROFILE_TEXT, "")]),
+        gpu_index=2,
+        dcgm_gpu_index=2,
+    )
+    assert ok.dcgm.warning is None
+
+
+def test_unreadable_discovery_falls_back_to_the_host_index():
+    run = fake_run(results=[(1, "", "unknown command"), (0, PROFILE_TEXT, "")])
+    caps = det(nvml=three_gpus(), which=any_which, run=run, gpu_index=2)
+    d = caps.dcgm
+    assert d.available and d.gpu_index == 2 and d.gpu_map == {}
+    assert "host index" in d.index_source
+    assert capability.dcgm_index_for(caps, 2, None) == 2
+
+
+def test_discovery_timeout_is_unavailable_without_a_second_wait():
+    exc = subprocess.TimeoutExpired(cmd="dcgmi", timeout=5)
+    run = fake_run(raises=exc)
+    caps = det(nvml=three_gpus(), which=any_which, run=run, gpu_index=2)
+    assert caps.dcgm.available is False and "timed out" in caps.dcgm.reason
+    assert len(run.argvs) == 1
+
+
+def test_doctor_shows_dcgm_ids_and_warning(monkeypatch, capsys):
+    run = fake_run(results=[(0, SUBSET_TEXT, ""), (0, PROFILE_TEXT, "")])
+    caps = det(nvml=three_gpus(), which=any_which, run=run, dcgm_gpu_index=1)
+    out = cli.format_doctor(caps)
+    rows = [ln for ln in out.splitlines() if "RTX A5000" in ln]
+    assert [r.split()[-1] for r in rows] == ["-", "-", "0"]
+    assert "DCGM id" in out and "probed DCGM GPU 1: --dcgm-gpu-index" in out
+    assert "warning:" not in out  # host GPU 0 (the default target) is not in the map

@@ -40,6 +40,12 @@ without root. Nothing was re-verified on other GPUs, drivers or nsys versions.
   was not supported on the RTX A5000.
 - DCGM needs a running host engine. gso does not start one. If it is unreachable, all DCGM
   rows are `N/A` and `gso doctor` says why.
+- **GPU ids are matched by UUID.** gso reads `dcgmi discovery -l` and uses the DCGM id
+  listed for the watched GPU's UUID, because a container given a subset of GPUs numbers them
+  from 0. If DCGM lists GPUs but not the watched one, DCGM rows are `N/A` with that reason
+  instead of reading another GPU. If the list cannot be read, gso falls back to the host
+  index. An explicit `--dcgm-gpu-index` wins; `gso live` and `gso bench` print a warning when
+  it names a different GPU than the UUID match.
 - If the host engine or the DCGM container goes away during a run, DCGM rows show `N/A` and
   gso retries `dcgmi` with backoff (1 s doubling to 30 s). Values come back without restarting
   gso, but the outage leaves a gap in the data. In one test, restarting the container gave a

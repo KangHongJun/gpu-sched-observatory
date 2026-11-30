@@ -13,11 +13,13 @@ import re
 import shutil
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 DCGM_FIELD_IDS = (1001, 1002, 1003, 1004, 1005)
 RUN_TIMEOUT_S = 5
 _PROFILE_ROW = re.compile(r"^\|\s*\S+\s*\|\s*(\d+)\s*\|", re.MULTILINE)
+_DISCOVERY_ID = re.compile(r"^\|\s*(\d+)\s*\|")
+_DISCOVERY_UUID = re.compile(r"Device UUID:\s*(GPU-[0-9A-Za-z-]+)")
 
 
 @dataclass
@@ -34,6 +36,12 @@ class DcgmStatus:
     available: bool
     reason: str
     fields: dict[int, bool]
+    # DCGM's own GPU ids by device UUID, from `dcgmi discovery -l`. Empty when the list
+    # could not be read. A container can number GPUs differently from the host.
+    gpu_map: dict[str, int] = field(default_factory=dict)
+    gpu_index: int | None = None  # the DCGM id probed for the target GPU
+    index_source: str = ""  # how gpu_index was chosen, for `gso doctor`
+    warning: str | None = None  # e.g. --dcgm-gpu-index names a different GPU
 
 
 @dataclass
@@ -50,6 +58,37 @@ def parse_profile_fields(text: str) -> dict[int, bool]:
     """`dcgmi profile -l` 출력에서 1001~1005 각각의 지원 여부를 돌려준다."""
     present = {int(m) for m in _PROFILE_ROW.findall(text)}
     return {fid: fid in present for fid in DCGM_FIELD_IDS}
+
+
+def parse_discovery(text: str) -> dict[str, int]:
+    """`dcgmi discovery -l` output -> {device UUID: DCGM GPU id}.
+
+    Each GPU is a table row whose first cell holds the id, followed by continuation rows
+    with an empty first cell; the UUID is on one of them.
+    """
+    out: dict[str, int] = {}
+    current: int | None = None
+    for line in text.splitlines():
+        m = _DISCOVERY_ID.match(line)
+        if m:
+            current = int(m.group(1))
+        elif line.startswith("+"):
+            current = None
+        u = _DISCOVERY_UUID.search(line)
+        if u and current is not None:
+            out[u.group(1)] = current
+    return out
+
+
+def dcgm_index_for(caps: Capabilities, gpu_index: int, explicit: int | None) -> int:
+    """The DCGM GPU id for host GPU ``gpu_index``: --dcgm-gpu-index, else the id DCGM lists
+    for the GPU's UUID, else the host index."""
+    if explicit is not None:
+        return explicit
+    gpu = next((g for g in caps.gpus if g.index == gpu_index), None)
+    if gpu is not None and gpu.uuid in caps.dcgm.gpu_map:
+        return caps.dcgm.gpu_map[gpu.uuid]
+    return gpu_index
 
 
 def _s(value) -> str:
@@ -99,11 +138,19 @@ def _first_line(text: str) -> str:
     return next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
 
 
-def _detect_dcgm(cmd, index, run, which) -> DcgmStatus:
+def _timeout_reason() -> str:
+    return (
+        f"dcgmi timed out after {RUN_TIMEOUT_S}s; the DCGM host engine "
+        "may be hung or unreachable."
+    )
+
+
+def _detect_dcgm(cmd, gpus, gpu_index, explicit, run, which) -> DcgmStatus:
     none = {fid: False for fid in DCGM_FIELD_IDS}
+    gpu_map: dict[str, int] = {}
 
     def no(reason: str) -> DcgmStatus:
-        return DcgmStatus(False, reason, dict(none))
+        return DcgmStatus(False, reason, dict(none), gpu_map=dict(gpu_map))
 
     if which(cmd[0]) is None:
         hint = (
@@ -112,14 +159,53 @@ def _detect_dcgm(cmd, index, run, which) -> DcgmStatus:
             else "install it or fix --dcgmi-cmd"
         )
         return no(f"{cmd[0]} not found in PATH; {hint}.")
+
+    # DCGM's GPU ids can differ from the host's (a container that sees a subset of GPUs
+    # numbers them from 0), so the target is looked up by UUID.
+    try:
+        d = run(
+            [*cmd, "discovery", "-l"],
+            capture_output=True,
+            text=True,
+            timeout=RUN_TIMEOUT_S,
+        )
+        if d.returncode == 0:
+            gpu_map = parse_discovery(d.stdout or "")
+    except subprocess.TimeoutExpired:
+        return no(_timeout_reason())
+    except OSError as e:
+        return no(f"could not run {' '.join(cmd)}: {e}")
+
+    target = next((g for g in gpus if g.index == gpu_index), None)
+    if target is None and gpu_index is None and gpus:
+        target = gpus[0]
+    host_index = target.index if target else (gpu_index or 0)
+    mapped = gpu_map.get(target.uuid) if target else None
+    warning = None
+    if explicit is not None:
+        index, source = explicit, "--dcgm-gpu-index"
+        # only for a named target: `gso doctor` has no --gpu and must not guess one
+        if gpu_index is not None and mapped is not None and mapped != explicit:
+            warning = (
+                f"--dcgm-gpu-index {explicit} is not host GPU {host_index} in DCGM; "
+                f"DCGM lists {target.uuid} as GPU {mapped}"
+            )
+    elif mapped is not None:
+        index, source = mapped, "matched by UUID"
+    elif gpu_map and target is not None:
+        return no(
+            f"DCGM does not list host GPU {host_index} ({target.uuid}); "
+            "the DCGM host engine or container may not see this GPU. "
+            "Pass --dcgm-gpu-index to override."
+        )
+    else:
+        index, source = host_index, "host index (DCGM GPU list not read)"
+
     argv = [*cmd, "profile", "-l", "-i", str(index)]
     try:
         r = run(argv, capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     except subprocess.TimeoutExpired:
-        return no(
-            f"dcgmi timed out after {RUN_TIMEOUT_S}s; the DCGM host engine "
-            "may be hung or unreachable."
-        )
+        return no(_timeout_reason())
     except OSError as e:
         return no(f"could not run {' '.join(cmd)}: {e}")
     out = (r.stdout or "") + (r.stderr or "")
@@ -145,7 +231,15 @@ def _detect_dcgm(cmd, index, run, which) -> DcgmStatus:
             + (f" (output: {_first_line(out)})" if _first_line(out) else "")
             + "; check --dcgm-gpu-index."
         )
-    return DcgmStatus(True, "ok", fields)
+    return DcgmStatus(
+        True,
+        "ok",
+        fields,
+        gpu_map=gpu_map,
+        gpu_index=index,
+        index_source=source,
+        warning=warning,
+    )
 
 
 def _is_exec(path: str) -> bool:
@@ -192,6 +286,7 @@ def detect(
     dcgmi_cmd: list[str] | None = None,
     dcgm_gpu_index: int | None = None,
     *,
+    gpu_index: int | None = None,
     environ=None,
     glob: Callable | None = None,
     is_root: Callable[[], bool] | None = None,
@@ -206,16 +301,13 @@ def detect(
     mps_listing = mps_listing or _default_mps_listing
 
     gpus, nvml_mps, nvml_error = _query_nvml(nvml)
-    index = dcgm_gpu_index
-    if index is None:
-        index = gpus[0].index if gpus else 0
     try:
         listing_mps = bool(mps_listing())
     except Exception:  # noqa: BLE001
         listing_mps = False
     return Capabilities(
         gpus=gpus,
-        dcgm=_detect_dcgm(cmd, index, run, which),
+        dcgm=_detect_dcgm(cmd, gpus, gpu_index, dcgm_gpu_index, run, which),
         nsys_path=_find_nsys(environ, which, glob),
         is_root=bool(is_root()),
         mps_active=nvml_mps or listing_mps,

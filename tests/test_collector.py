@@ -332,3 +332,14 @@ def test_status_snapshot_is_a_copy():
     s = c.status
     s.process_names["x"] = "y"
     assert "x" not in c.status.process_names
+
+
+def test_dcgm_index_follows_the_uuid_map():
+    caps = make_caps(dcgm_ok=True)
+    caps.dcgm.gpu_map = {UUID: 0}  # DCGM in a container numbers host GPU 1 as 0
+    c = Collector(RingBuffer(100), caps, 1, nvml_provider=FakeNvmlProvider())
+    assert c._dcgm.gpu_index == 0
+    c = Collector(
+        RingBuffer(100), caps, 1, nvml_provider=FakeNvmlProvider(), dcgm_gpu_index=3
+    )
+    assert c._dcgm.gpu_index == 3  # an explicit --dcgm-gpu-index wins
