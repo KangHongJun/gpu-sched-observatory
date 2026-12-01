@@ -50,9 +50,10 @@ this screenshot was rendered from the stored capture without live collection:
 - Optional, each unlocks more:
   - **DCGM** (`dcgmi` and a running host engine, for example the NVIDIA DCGM container) for
     SM Active, SM Occupancy, Tensor Active and DRAM Active. Without it those rows are `N/A`
-    and everything else still works. Use `--dcgmi-cmd "docker exec <container> dcgmi"` and
-    `--dcgm-gpu-index` when DCGM runs in a container (inside the container the GPU index can
-    differ from the host's).
+    and everything else still works. Use `--dcgmi-cmd "docker exec <container> dcgmi"` when
+    DCGM runs in a container. gso finds the GPU's DCGM id by its UUID (`dcgmi discovery -l`),
+    so a container that numbers GPUs differently needs no extra option; `--dcgm-gpu-index`
+    overrides the lookup.
   - **Nsight Systems (`nsys`)** for `gso capture`, the live capture key, and profiled bench
     runs. Verified with 2026.6.1.
   - **CUDA MPS** (`nvidia-cuda-mps-control`) for `gso bench`.
@@ -92,11 +93,12 @@ default GPU, so you never touch a GPU by accident on a shared machine. `doctor` 
 
 ```bash
 uv run gso doctor
-uv run gso doctor --dcgmi-cmd "docker exec gso-dcgm dcgmi" --dcgm-gpu-index 0
+uv run gso doctor --dcgmi-cmd "docker exec gso-dcgm dcgmi"
 ```
 
-Lists the GPUs with driver and MIG state and reports whether DCGM, nsys, root and MPS are
-available, with the reason when something is not.
+Lists the GPUs with driver, MIG state and DCGM id, and reports whether DCGM, nsys, root and
+MPS are available, with the reason when something is not. The DCGM id column is `-` for a
+GPU that DCGM does not list and `N/A` when the DCGM GPU list could not be read.
 
 ### `gso live`
 

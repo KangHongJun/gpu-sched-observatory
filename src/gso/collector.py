@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from gso.buffer import RingBuffer
-from gso.capability import Capabilities
+from gso.capability import Capabilities, dcgm_index_for
 from gso.providers import mps as _mps
 from gso.providers.dcgm import FIELDS as _DCGM_FIELDS
 from gso.providers.mps import MpsStatus
@@ -89,7 +89,7 @@ class Collector:
                         from gso.providers.dcgm import DcgmProvider
 
                         self._dcgm = DcgmProvider(
-                            dcgm_gpu_index if dcgm_gpu_index is not None else gpu_index,
+                            dcgm_index_for(caps, gpu_index, dcgm_gpu_index),
                             gpu.uuid,
                             buffer,
                             caps.dcgm.fields,

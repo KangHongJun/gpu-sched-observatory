@@ -27,8 +27,13 @@ class Spy:
 def spy(monkeypatch):
     s = Spy()
     caps = SimpleNamespace(
-        gpus=[SimpleNamespace(index=2, name="Test GPU", driver="1.2")],
-        dcgm=SimpleNamespace(available=True, fields={1002: True, 1003: False}),
+        gpus=[SimpleNamespace(index=2, uuid="GPU-t2", name="Test GPU", driver="1.2")],
+        dcgm=SimpleNamespace(
+            available=True,
+            fields={1002: True, 1003: False},
+            gpu_map={},
+            warning=None,
+        ),
         nsys_path="/opt/nsys/bin/nsys",
         nvml_error=None,
     )
@@ -239,7 +244,7 @@ def test_non_reserved_workload_option_still_passes(spy, tmp_path):
 
 
 def test_gpu_not_present_is_a_usage_error(spy, tmp_path, capsys):
-    spy.caps.gpus = [SimpleNamespace(index=0, name="x", driver="1")]
+    spy.caps.gpus = [SimpleNamespace(index=0, uuid="GPU-t0", name="x", driver="1")]
     assert cli.main(_bench(tmp_path)) == 2
     assert "GPU 2" in capsys.readouterr().err and spy.calls == []
 
