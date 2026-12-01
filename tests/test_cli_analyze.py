@@ -56,7 +56,7 @@ def test_rep_without_nsys(tmp_path, monkeypatch, capsys):
 
 
 def test_rep_is_exported_then_read(tmp_path, monkeypatch, capsys):
-    rep = tmp_path / "pe.nsys-rep"
+    rep = tmp_path / "app.nsys-rep"
     rep.write_bytes(b"rep")
     monkeypatch.setattr(
         "gso.capability.detect", lambda: SimpleNamespace(nsys_path="/x/nsys")
@@ -72,11 +72,11 @@ def test_rep_is_exported_then_read(tmp_path, monkeypatch, capsys):
     out = tmp_path / "o"
     assert cli.main(["analyze", str(rep), "--out", str(out)]) == 0
     assert seen["argv"][:2] == ["/x/nsys", "export"]
-    assert (out / "pe.sqlite").is_file()  # kept next to the report with --out
+    assert (out / "app.sqlite").is_file()  # kept next to the report with --out
 
 
 def test_rep_export_failure(tmp_path, monkeypatch, capsys):
-    rep = tmp_path / "pe.nsys-rep"
+    rep = tmp_path / "app.nsys-rep"
     rep.write_bytes(b"rep")
     monkeypatch.setattr(
         "gso.capability.detect", lambda: SimpleNamespace(nsys_path="/x/nsys")
