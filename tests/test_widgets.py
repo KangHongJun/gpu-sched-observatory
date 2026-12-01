@@ -4,12 +4,12 @@ from gso.record import Quality, Record, Scope, unsupported
 from gso.tui.widgets import (
     ProcessRow,
     bar,
+    braille_chart,
     fmt_power,
     fmt_temp,
     fmt_vram,
     latest,
     process_rows,
-    sparkline,
 )
 
 NOW = 100_000_000_000
@@ -102,17 +102,51 @@ def test_process_rows_stale_field_is_none_not_old_value():
     assert row.sm_util is None and row.vram_mib == 9.0
 
 
-def test_sparkline():
-    assert len(sparkline([1, 2, 3], 10)) == 3
-    s = sparkline([0, None, 100], 3)
-    assert s[1] == "·" and s[0] == "▁" and s[2] == "█"
-    assert sparkline([], 5) == "·" * 5
-    assert sparkline(list(range(100)), 8) == sparkline(list(range(92, 100)), 8)
-    assert sparkline([None, None], 4) == "··"
+def chars(grid):
+    return ["".join(ch for ch, _ in row) for row in grid]
 
 
-def test_sparkline_clamps():
-    assert sparkline([-10, 500], 2) == "▁█"
+def test_braille_chart_shape_and_blank():
+    grid = braille_chart([[None] * 8], 4, 3)
+    assert len(grid) == 3 and all(len(row) == 4 for row in grid)
+    assert chars(grid) == ["    "] * 3
+    assert all(who is None for row in grid for _, who in row)
+    assert braille_chart([[50.0]], 0, 3) == [] and braille_chart([[50.0]], 3, 0) == []
+
+
+def test_braille_chart_extremes_land_on_top_and_bottom_dot_rows():
+    # one cell high, one cell wide: left column 0 -> bottom dot, right column 100 -> top dot
+    (row,) = braille_chart([[0.0, 100.0]], 1, 1)
+    ch, who = row[0]
+    bits = ord(ch) - 0x2800
+    assert bits & 0x40  # left column, bottom row
+    assert bits & 0x08  # right column, top row
+    assert who == 0
+
+
+def test_braille_chart_joins_neighbours_and_leaves_gaps_for_none():
+    # the jump from 0 to 100 is drawn as a vertical run in the second column
+    top, bottom = braille_chart([[0.0, 100.0]], 1, 2)
+    right = 0x08 | 0x10 | 0x20 | 0x80
+    assert (ord(top[0][0]) - 0x2800) & right == right
+    # the bottom dot of the run is the left column's own sample, not repeated on the right
+    assert (ord(bottom[0][0]) - 0x2800) & right == 0x08 | 0x10 | 0x20
+    assert (ord(bottom[0][0]) - 0x2800) & 0x40
+    # None breaks the line: nothing is drawn for the unknown sample
+    (row,) = braille_chart([[None, None, 50.0, None]], 2, 1)
+    assert row[0] == (" ", None) and row[1][0] != " "
+
+
+def test_braille_chart_newest_right_aligned_and_clamped():
+    (row,) = braille_chart([[100.0] * 10 + [-20.0, 500.0]], 2, 1)
+    assert row[0][0] != " "  # only the newest four samples are drawn
+    (short,) = braille_chart([[50.0]], 3, 1)
+    assert [ch == " " for ch, _ in short] == [True, True, False]
+
+
+def test_braille_chart_later_series_owns_shared_cells():
+    (row,) = braille_chart([[50.0, 50.0], [50.0, 50.0]], 1, 1)
+    assert row[0][1] == 1
 
 
 def test_formatters():

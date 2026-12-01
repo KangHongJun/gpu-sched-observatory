@@ -347,12 +347,35 @@ async def test_collector_started_on_mount_and_stopped_on_exit():
     assert c.log == ["start", "stop"]
 
 
-async def test_history_sparklines_show_gap_when_unknown():
+async def test_history_chart_draws_known_values_and_gaps_for_unknown():
     buf = RingBuffer(100)
     put(buf, "gpu.util", 100.0, NOW - 1_000_000_000)
-    app = make_app(buf)
+    app = make_app(buf)  # DCGM unavailable: the chart plots NVML GPU Util
     async with app.run_test(size=(100, 30)) as pilot:
         await settle(pilot)
         lines = text(app, "history").splitlines()
-        assert "█" in lines[1]
-        assert set(lines[2].split(None, 2)[-1]) == {"·"}
+        assert lines[0].startswith("History, 0-100 % per chart (last ")
+        assert lines[1].startswith("GPU Util (NVML) │")
+        assert lines[2].startswith("100%            │")
+        # one known sample: a single dot column; every other bucket is unknown and blank
+        plotted = [ch for ln in lines[1:-1] for ch in ln[17:] if ch != " "]
+        assert len(plotted) == 1
+        assert lines[1].rstrip()[-1] == plotted[0]  # newest sample, top row (100 %)
+        assert lines[-1].startswith(" " * 16 + "└-") and lines[-1].endswith("now")
+
+
+async def test_history_chart_has_one_panel_per_dcgm_metric():
+    buf = full_buffer()
+    app = make_app(buf, c=caps(dcgm_ok=True))
+    async with app.run_test(size=(120, 40)) as pilot:
+        await settle(pilot)
+        lines = text(app, "history").splitlines()
+        side = [ln[:16].rstrip() for ln in lines[1:-1]]
+        for label, value in (
+            ("GPU Active (GR)", "90%"),
+            ("SM Active", "78%"),
+            ("Tensor Active", "32%"),
+            ("DRAM Active", "67%"),
+        ):
+            i = side.index(label)
+            assert side[i + 1] == value
