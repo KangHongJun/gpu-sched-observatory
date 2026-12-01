@@ -47,14 +47,14 @@ HISTORY_S = 60
 NOTICE_S = 5
 FOOTER = "F2 Metrics | F3 Timeline | F4 Capture | F5 Compare"
 _BARS = [
-    ("gr-engine", "GR Engine", "dcgm.gr_engine_active"),
+    ("gr-engine", "GPU Active (GR)", "dcgm.gr_engine_active"),
     ("sm-active", "SM Active", "dcgm.sm_active"),
     ("sm-occupancy", "SM Occupancy", "dcgm.sm_occupancy"),
     ("tensor-active", "Tensor Active", "dcgm.tensor_active"),
     ("dram-active", "DRAM Active", "dcgm.dram_active"),
     ("nvdec", "NVDEC", "gpu.dec_util"),
 ]
-_LABEL_W = 14
+_LABEL_W = 16
 EXIT_WAIT_S = 15
 CAPTURING = "캡처 중"  # DCGM values stay visible but are marked while nsys runs (RESULTS, Task 8)
 

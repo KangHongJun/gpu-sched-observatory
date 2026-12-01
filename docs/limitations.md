@@ -27,12 +27,13 @@ without root. Nothing was re-verified on other GPUs, drivers or nsys versions.
 
 ## Device counters (DCGM)
 
-- DCGM fields 1001 to 1005 are GR Engine Active, SM Active, SM Occupancy, Tensor Active and
-  DRAM Active. They are **device-level ratios averaged over the sampling interval**, shown
+- DCGM fields 1001 to 1005 are GPU Active (GR), SM Active, SM Occupancy, Tensor Active and
+  DRAM Active. GPU Active (GR) is DCGM's "Graphics Engine Activity" (`GR_ENGINE_ACTIVE`):
+  the share of time the graphics/compute engine had any work, like `nvidia-smi` GPU-Util. They are **device-level ratios averaged over the sampling interval**, shown
   as percent.
 - **Tensor Active** reports activity of the tensor pipes. It is not achieved FLOPS and not
   a count of physical Tensor Cores in use.
-- **SM Active** is not the instruction issue rate. A GPU can be 99% "GR Engine Active"
+- **SM Active** is not the instruction issue rate. A GPU can be 99% "GPU Active (GR)"
   while SM Active is below 10% (small kernels did exactly that on the test machine).
 - **DRAM Active** alone does not prove memory-bandwidth saturation.
 - Support differs by GPU. gso asks `dcgmi profile -l` first and only requests supported
