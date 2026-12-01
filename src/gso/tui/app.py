@@ -30,8 +30,8 @@ from gso.tui.capture_job import (
 from gso.tui.timeline_view import ConfirmCaptureScreen, capture_label, timeline_text
 from gso.tui.widgets import (
     NA,
-    bar,
     braille_chart,
+    fmt_pct,
     fmt_power,
     fmt_temp,
     fmt_vram,
@@ -49,24 +49,18 @@ HISTORY_MAX_S = 300  # the live buffer keeps about five minutes
 _CHART_DCGM = [
     ("GPU Active (GR)", "dcgm.gr_engine_active", "green"),
     ("SM Active", "dcgm.sm_active", "cyan"),
+    ("SM Occupancy", "dcgm.sm_occupancy", "bright_blue"),
     ("Tensor Active", "dcgm.tensor_active", "magenta"),
     ("DRAM Active", "dcgm.dram_active", "yellow"),
 ]
-_CHART_NVML = [("GPU Util (NVML)", "gpu.util", "green")]
+# shown on top only when DCGM is unavailable, so the screen still has a measured line
+_CHART_NVML = ("GPU Util (NVML)", "gpu.util", "white")
 NOTICE_S = 5
 FOOTER = "F2 Metrics | F3 Timeline | F4 Capture | F5 Compare"
-_BARS = [
-    ("gr-engine", "GPU Active (GR)", "dcgm.gr_engine_active"),
-    ("sm-active", "SM Active", "dcgm.sm_active"),
-    ("sm-occupancy", "SM Occupancy", "dcgm.sm_occupancy"),
-    ("tensor-active", "Tensor Active", "dcgm.tensor_active"),
-    ("dram-active", "DRAM Active", "dcgm.dram_active"),
-    ("nvdec", "NVDEC", "gpu.dec_util"),
-]
 _LABEL_W = 16
 _AXIS_W = _LABEL_W + 1  # chart label column plus the axis line
 EXIT_WAIT_S = 15
-CAPTURING = "캡처 중"  # DCGM values stay visible but are marked while nsys runs (RESULTS, Task 8)
+CAPTURING = "캡처 중"  # DCGM charts stay visible but are marked while nsys runs (RESULTS, Task 8)
 
 
 def _truncate(text: str, width: int) -> str:
@@ -79,13 +73,11 @@ class GsoApp(App):
     CSS = """
     Screen { layout: vertical; }
     #header { height: 1; text-style: bold; }
-    .bar { height: 1; }
-    #bars { height: auto; }
     #metrics-view { height: 1fr; }
     #timeline-view { height: 1fr; display: none; overflow: hidden; }
     #compare-view { height: 1fr; display: none; overflow-x: auto; overflow-y: auto; }
     #compare-text { width: auto; height: auto; text-wrap: nowrap; text-overflow: clip; }
-    #proc-table { height: auto; max-height: 12; min-height: 2; margin-top: 1; overflow: hidden; }
+    #proc-table { height: auto; max-height: 12; min-height: 2; overflow: hidden; }
     #history { height: 1fr; min-height: 6; margin-top: 1; overflow: hidden; }
     #status { height: 1; }
     #footer { height: 1; }
@@ -150,9 +142,6 @@ class GsoApp(App):
     def compose(self) -> ComposeResult:
         yield Static("", id="header", markup=False)
         with Vertical(id="metrics-view"):
-            with Vertical(id="bars", classes="bars"):
-                for wid, _, _ in _BARS:
-                    yield Static("", id=wid, classes="bar", markup=False)
             yield Static("", id="proc-table", markup=False)
             yield Static("", id="history", markup=False)
         yield Static("", id="timeline-view", markup=False)
@@ -312,15 +301,10 @@ class GsoApp(App):
                 mps_text,
                 fmt_temp(val("gpu.temp")),
                 fmt_power(val("gpu.power")),
+                "NVDEC " + fmt_pct(val("gpu.dec_util")),
             ]
         )
         self.query_one("#header", Static).update(header)
-        mark = f" {CAPTURING}" if self._capture_running else ""
-        for wid, label, metric in _BARS:
-            tag = mark if metric.startswith("dcgm.") else ""
-            self.query_one(f"#{wid}", Static).update(
-                f"{label:<{_LABEL_W}}{bar(val(metric))}{tag}"
-            )
         self.query_one("#timeline-view", Static).update(
             timeline_text(self._capture_report)
         )
@@ -387,14 +371,19 @@ class GsoApp(App):
         bucket_s = self._bucket_ns / _S
         cols = min(2 * plot_w, int(HISTORY_MAX_S / bucket_s))
         plot_w = (cols + 1) // 2
-        lines = _CHART_DCGM if self._caps.dcgm.available else _CHART_NVML
-        panel_h = max(2, plot_h // len(lines))
+        lines = list(_CHART_DCGM)
+        if not self._caps.dcgm.available:
+            lines.insert(0, _CHART_NVML)
+        base, extra = divmod(plot_h, len(lines))  # spread the leftover rows
 
         out = Text(no_wrap=True, overflow="crop")
         out.append(f"History, 0-100 % per chart (last {cols * bucket_s:.0f} s)")
-        for label, metric, colour in lines:
+        if self._capture_running:
+            out.append(f"  DCGM {CAPTURING}")
+        for i, (label, metric, colour) in enumerate(lines):
+            panel_h = max(2, base + (1 if i < extra else 0))
             cur = latest(recs, metric, None, now_ns=now, max_age_ns=self._max_age_ns)
-            side = [label, NA if cur is None else f"{cur.value:.0f}%"]
+            side = [label, fmt_pct(None if cur is None else cur.value)]
             grid = braille_chart(
                 [self._series(recs, metric, now, cols)], plot_w, panel_h
             )

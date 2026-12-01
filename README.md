@@ -16,7 +16,7 @@ are estimates and the tool says so on screen.
 | Command | What you get |
 |---|---|
 | `gso doctor` | What can be measured on this machine: GPUs, driver, MIG, DCGM, nsys, root, MPS. |
-| `gso live` | A terminal screen for one GPU: DCGM bars (GPU Active (GR), SM Active, SM Occupancy, Tensor Active, DRAM Active), NVDEC, temperature and power, a per-process table, and history charts (one per DCGM metric, up to 5 minutes, as wide as the terminal). `F2` metrics, `F3` timeline, `F4` capture, `F5` compare. |
+| `gso live` | A terminal screen for one GPU: a header with temperature, power and NVDEC, a per-process table, and history charts, one per DCGM metric (GPU Active (GR), SM Active, SM Occupancy, Tensor Active, DRAM Active; up to 5 minutes, as wide as the terminal). `F2` metrics, `F3` timeline, `F4` capture, `F5` compare. |
 | `gso capture` | One on-demand Nsight Systems capture (5 to 10 s). Writes a JSON summary and a text timeline of context intervals. A launched capture adds a kernel breakdown. |
 | `gso analyze` | The same report for an nsys file captured elsewhere (another account, a container). |
 | `gso bench` | An MPS A/B benchmark of two workloads on one GPU under five MPS conditions. |
@@ -25,8 +25,9 @@ are estimates and the tool says so on screen.
 
 ### Screens
 
-Live view of GPU 2 while two small-kernel processes ran on it. DCGM was unreachable on this
-host, so the DCGM bars show `N/A` rather than a made-up zero:
+Live view of GPU 2 with an fp16 matrix-multiply load started about 15 s after gso. The empty
+left part of each chart is time before gso started: unknown samples are left blank, never
+drawn as zero.
 
 ![Live view](docs/images/live.svg)
 

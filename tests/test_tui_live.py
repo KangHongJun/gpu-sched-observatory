@@ -10,13 +10,12 @@ from gso.tui.app import GsoApp
 
 NOW = 1_000_000_000_000
 UUID = "GPU-test-0001"
-BAR_IDS = [
-    "gr-engine",
-    "sm-active",
-    "sm-occupancy",
-    "tensor-active",
-    "dram-active",
-    "nvdec",
+CHART_LABELS = [
+    "GPU Active (GR)",
+    "SM Active",
+    "SM Occupancy",
+    "Tensor Active",
+    "DRAM Active",
 ]
 
 
@@ -73,6 +72,20 @@ def screen_text(app):
     return "\n".join(str(w.content) for w in app.query(Static))
 
 
+def chart_values(app):
+    """{chart label: value text} from the history charts (label row, then value row)."""
+    side = [ln[:16].rstrip() for ln in text(app, "history").splitlines()[1:-1]]
+
+    def is_value(t):
+        return t == "N/A" or t.endswith("%")
+
+    return {
+        side[i]: side[i + 1]
+        for i in range(len(side) - 1)
+        if side[i] and not is_value(side[i]) and is_value(side[i + 1])
+    }
+
+
 async def settle(pilot):
     await pilot.pause()
     await pilot.pause()
@@ -88,7 +101,7 @@ async def test_unsupported_dcgm_shows_na():
     app = make_app(unsupported_buffer("dcgm.tensor_active"))
     async with app.run_test() as pilot:
         await settle(pilot)
-        assert "N/A" in text(app, "tensor-active")
+        assert chart_values(app)["Tensor Active"] == "N/A"
 
 
 async def test_narrow_terminal_does_not_crash():
@@ -107,15 +120,17 @@ async def test_measured_values_and_header():
     app = make_app(full_buffer())
     async with app.run_test() as pilot:
         await settle(pilot)
-        assert "78%" in text(app, "sm-active")
-        assert "42%" in text(app, "sm-occupancy")
-        assert "32%" in text(app, "tensor-active")
-        assert "67%" in text(app, "dram-active")
-        assert "90%" in text(app, "gr-engine")
-        assert "84%" in text(app, "nvdec")
+        assert chart_values(app) == {
+            "GPU Util (NVML)": "37%",  # DCGM unavailable in caps(): NVML line on top
+            "GPU Active (GR)": "90%",
+            "SM Active": "78%",
+            "SM Occupancy": "42%",
+            "Tensor Active": "32%",
+            "DRAM Active": "67%",
+        }
         h = text(app, "header")
         assert h.startswith("GPU 1 | Test GPU 9000 |")
-        assert "64 C" in h and "178 W" in h and "MPS OFF" in h
+        assert "64 C" in h and "178 W" in h and "MPS OFF" in h and "NVDEC 84%" in h
         assert "F2 Metrics | F3 Timeline | F4 Capture | F5 Compare" in text(
             app, "footer"
         )
@@ -125,10 +140,10 @@ async def test_empty_buffer_is_all_na_and_no_zero_percent():
     app = make_app(RingBuffer(10))
     async with app.run_test() as pilot:
         await settle(pilot)
-        for wid in BAR_IDS:
-            assert "N/A" in text(app, wid)
+        values = chart_values(app)
+        assert all(values[label] == "N/A" for label in CHART_LABELS)
         h = text(app, "header")
-        assert h.count("N/A") == 2  # temp, power
+        assert h.count("N/A") == 3  # temp, power, NVDEC
         assert "0%" not in screen_text(app)
 
 
@@ -138,9 +153,9 @@ async def test_stale_values_are_na_not_old_numbers():
     app = make_app(buf)
     async with app.run_test() as pilot:
         await settle(pilot)
-        for wid in BAR_IDS:
-            assert "N/A" in text(app, wid)
-        assert "78" not in text(app, "sm-active")
+        values = chart_values(app)
+        assert all(values[label] == "N/A" for label in CHART_LABELS)
+        assert "78" not in text(app, "history")
         assert "64 C" not in text(app, "header")
         assert "1420" not in text(app, "proc-table")
         assert "0%" not in screen_text(app)

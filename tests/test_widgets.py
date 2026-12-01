@@ -3,8 +3,8 @@ import pytest
 from gso.record import Quality, Record, Scope, unsupported
 from gso.tui.widgets import (
     ProcessRow,
-    bar,
     braille_chart,
+    fmt_pct,
     fmt_power,
     fmt_temp,
     fmt_vram,
@@ -22,19 +22,10 @@ def rec(metric, value, ts=NOW, pid=None, quality=Quality.MEASURED, scope=Scope.D
     return Record(ts, "GPU-x", metric, value, "%", "t", scope, quality, pid=pid)
 
 
-def test_bar():
-    assert bar(78.0) == "[############----] 78%"
-    assert "N/A" in bar(None) and "0%" not in bar(None)
-
-
-def test_bar_clamps_and_shows_number():
-    assert bar(-5) == "[" + "-" * 16 + "] -5%"
-    assert bar(250) == "[" + "#" * 16 + "] 250%"
-
-
-def test_bar_none_same_length():
-    assert len(bar(None)) == len(bar(50.0))
-    assert len(bar(None, 10)) == len(bar(50.0, 10))
+def test_fmt_pct():
+    assert fmt_pct(78.4) == "78%"
+    assert fmt_pct(250) == "250%" and fmt_pct(-5) == "-5%"
+    assert fmt_pct(None) == "N/A"
 
 
 def test_latest_absent_stale_fresh_pid():
@@ -160,7 +151,5 @@ def test_formatters():
 
 
 @pytest.mark.parametrize("v", [float("nan"), float("inf"), float("-inf")])
-def test_bar_non_finite_is_na(v):
-    assert "N/A" in bar(v)
-    assert len(bar(v)) == len(bar(50.0))
-    assert len(bar(v, 10)) == len(bar(50.0, 10))
+def test_fmt_pct_non_finite_is_na(v):
+    assert fmt_pct(v) == "N/A"

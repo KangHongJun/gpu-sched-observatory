@@ -13,14 +13,11 @@ from gso.record import Record
 NA = "N/A"
 
 
-def bar(value: float | None, width: int = 16) -> str:
-    """``[####----] 78%``. The fill is the value clamped to 0-100 rounded to the nearest cell (Python round, half to even);
-    the number shown is the rounded (unclamped) value. None or non-finite -> centred N/A, same total length."""
+def fmt_pct(value: float | None) -> str:
+    """``78%``; None or non-finite -> N/A (never 0)."""
     if value is None or not math.isfinite(value):
-        return f"[{NA.center(width)}] {NA}"
-    frac = min(max(value, 0.0), 100.0) / 100.0
-    fill = round(frac * width)
-    return f"[{'#' * fill}{'-' * (width - fill)}] {value:.0f}%"
+        return NA
+    return f"{value:.0f}%"
 
 
 def latest(
