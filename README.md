@@ -21,6 +21,7 @@ are estimates and the tool says so on screen.
 | `gso analyze` | The same report for an nsys file captured elsewhere (another account, a container). |
 | `gso bench` | An MPS A/B benchmark of two workloads on one GPU under five MPS conditions. |
 | `gso compare` | A comparison report (terminal and optional markdown) of a `gso bench` run. |
+| `gso report` | A summary (terminal and optional HTML) of one or more `gso live --export` JSONL files. |
 
 ### Screens
 
@@ -107,6 +108,7 @@ uv run gso live --gpu 0
 uv run gso live --gpu 0 --interval 1.0 --dcgm-interval-ms 100
 uv run gso live --gpu 0 --bench-dir results/run1      # enables the F5 Compare view
 uv run gso live --gpu 0 --headless --duration 60 --export metrics.jsonl
+uv run gso live --gpu 0 --headless --export obs.jsonl --rotate 3600   # until Ctrl-C/SIGTERM
 ```
 
 - `--interval` is the refresh period (default 1 s, at least 0.1). `--dcgm-interval-ms`
@@ -115,9 +117,17 @@ uv run gso live --gpu 0 --headless --duration 60 --export metrics.jsonl
 - `--export PATH` writes metric records as `.jsonl` or `.csv`. In the interactive screen the
   file is written when you quit and holds the last 5 minutes at most. With `--headless`
   it is streamed for the whole run.
-- `--headless --duration SECONDS` runs without the screen. Exit codes: 0 records written,
-  1 nothing written, 2 usage error, 3 write error (data kept in `PATH.partial`), 130
-  interrupted.
+- `--headless` runs without the screen, for `--duration SECONDS` or, without it, until
+  Ctrl-C or SIGTERM. Both end the run in an orderly way and the export is still committed.
+  Exit codes: 0 records written, 1 nothing written, 2 usage error, 3 write error (data kept
+  in `PATH.partial`), 130 interrupted (Ctrl-C or SIGTERM).
+- For long runs:
+  - **`--rotate SECONDS`** starts a new numbered file every SECONDS: `obs-0001.jsonl`,
+    `obs-0002.jsonl` and so on. Each finished part is complete on disk. A restarted run
+    continues the numbering and never overwrites earlier parts.
+  - **A run that is killed** (`kill -9`, power loss) leaves its data, flushed every second,
+    in `PATH.partial`. The next run with the same path moves it to `PATH.partial.1` (the
+    first free number) instead of overwriting it.
 - On an MPS GPU the CTX SW/s column reads `N/A (MPS)` (see Limitations).
 
 ### `gso capture`
@@ -209,6 +219,32 @@ uv run gso compare out/bench1 --md out/bench1/report.md
 Reads `results.jsonl` (and `run.json`) and prints the report. Only repetitions that are ok
 and fair enter the statistics; excluded ones are counted. Unknown values are `N/A`. The
 same report is shown in the F5 view of `gso live --bench-dir`.
+
+### `gso report`
+
+```bash
+# observe without a screen, then summarize
+uv run gso live --gpu 1 --headless --duration 1800 --export out/obs.jsonl
+uv run gso report out/obs.jsonl --html out/obs.html
+
+# an observation split over several files (e.g. after a restart) is stitched by time
+uv run gso report out/obs1.jsonl out/obs2.jsonl.partial
+```
+
+Prints, and with `--html` writes as a self-contained page with charts:
+
+- means over the active window, which runs from the first to the last process sample
+- each process's lifetime, memory peak and mean SM util
+- phases, estimated from steps in total device memory (`--phase-mib`, default 256;
+  `--phase-min-s`, default 20)
+- N/A sample counts
+
+Processes are shown as `process A`, `process B`, ... because an export can hold other
+users' PIDs. `--show-pids` shows the PIDs. Several files are stitched by time: a file that
+starts later wins from its first sample on, whatever the argument order. A `.partial` file
+from an interrupted run is accepted, and a torn last line is skipped and counted. Exit
+codes: 0 done, 2 usage error (no readable records, several GPUs without `--uuid`), 3 cannot
+write `--html`.
 
 ## Example results
 

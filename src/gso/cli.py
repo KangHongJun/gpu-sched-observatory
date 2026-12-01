@@ -169,16 +169,46 @@ def run_interactive(args, clock=time.monotonic) -> int:
     return 0
 
 
-def run_headless(args, sleep=time.sleep, clock=time.monotonic) -> int:
-    from gso.export import Drainer, open_stream
+def _on_stop_signal(signum, frame):
+    """First Ctrl-C or SIGTERM ends the run; later ones are ignored so the export is still
+    committed. Signals often arrive twice: `timeout` signals the whole process group and
+    `uv run` forwards the same signal to its child, as a terminal's Ctrl-C does too."""
+    import signal
 
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise KeyboardInterrupt
+
+
+def run_headless(args, sleep=time.sleep, clock=time.monotonic) -> int:
+    import signal
+
+    old = {
+        s: signal.signal(s, _on_stop_signal) for s in (signal.SIGINT, signal.SIGTERM)
+    }
     try:
-        stream = open_stream(
-            args.export
-        )  # first: an unwritable location fails before detect()
+        return _run_headless(args, sleep, clock)
+    finally:
+        for s, h in old.items():
+            signal.signal(s, h)
+
+
+def _run_headless(args, sleep, clock) -> int:
+    from gso.export import Drainer, RotatingStream, open_stream
+
+    try:  # first: an unwritable location fails before detect()
+        if args.rotate is not None:
+            stream = RotatingStream(args.export, args.rotate, clock=clock)
+        else:
+            stream = open_stream(args.export)
     except OSError as e:
         print(f"gso: cannot write {args.export}: {e}", file=sys.stderr)
         return EXIT_IO_ERROR
+    if stream.preserved is not None:
+        print(
+            f"gso: kept unfinished data from an earlier run in {stream.preserved}",
+            file=sys.stderr,
+        )
     t0 = (
         clock()
     )  # reset below, once detect() is done: the duration counts collection only
@@ -200,9 +230,12 @@ def run_headless(args, sleep=time.sleep, clock=time.monotonic) -> int:
         try:
             collector.start()
             while True:
-                remaining = args.duration - (clock() - t0)
-                if remaining <= 0:
-                    break
+                if args.duration is None:  # until Ctrl-C or SIGTERM
+                    remaining = DRAIN_EVERY_S
+                else:
+                    remaining = args.duration - (clock() - t0)
+                    if remaining <= 0:
+                        break
                 sleep(min(DRAIN_EVERY_S, remaining))
                 drainer.drain()
         except KeyboardInterrupt:
@@ -225,7 +258,7 @@ def run_headless(args, sleep=time.sleep, clock=time.monotonic) -> int:
     finally:
         if not committed:
             stream.close()
-    shown = args.export if committed or stream.count == 0 else stream.partial_path
+    shown = stream.target if committed or stream.count == 0 else stream.partial_path
     print(
         _summary(
             stream.count,
@@ -289,7 +322,7 @@ def build_parser() -> argparse.ArgumentParser:
         "  1    nothing written\n"
         "  2    usage error\n"
         "  3    I/O error while writing (data kept in PATH.partial)\n"
-        "  130  interrupted (Ctrl-C; collected records are still written)",
+        "  130  interrupted (Ctrl-C or SIGTERM; collected records are still written)",
     )
     live.add_argument("--gpu", type=int, required=True, help="GPU index to watch")
     live.add_argument(
@@ -327,14 +360,23 @@ def build_parser() -> argparse.ArgumentParser:
     live.add_argument(
         "--headless",
         action="store_true",
-        help="no terminal UI: collect for --duration seconds and write --export",
+        help="no terminal UI: collect for --duration seconds (or until Ctrl-C / SIGTERM) "
+        "and write --export",
     )
     live.add_argument(
         "--duration",
         type=_positive_float,
         default=None,
         metavar="SECONDS",
-        help="headless run length in seconds (> 0)",
+        help="headless run length in seconds (> 0); omit to run until Ctrl-C or SIGTERM",
+    )
+    live.add_argument(
+        "--rotate",
+        type=_positive_float,
+        default=None,
+        metavar="SECONDS",
+        help="headless: start a new numbered export file every SECONDS "
+        "(PATH stem-0001, -0002, ...); numbering continues after existing parts",
     )
     live.add_argument(
         "--bench-dir",
@@ -342,20 +384,21 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="benchmark results directory (from `gso bench`) shown in the F5 Compare view",
     )
-    from gso import cli_analyze, cli_bench, cli_capture, cli_compare
+    from gso import cli_analyze, cli_bench, cli_capture, cli_compare, cli_report
 
     cli_capture.add_parser(sub)
     cli_analyze.add_parser(sub)
     cli_bench.add_parser(sub)
     cli_compare.add_parser(sub)
+    cli_report.add_parser(sub)
     return parser
 
 
 def _validate_live(parser: argparse.ArgumentParser, args) -> None:
     from gso.export import check_export_path
 
-    if args.headless and args.duration is None:
-        parser.error("--headless requires --duration")
+    if args.rotate is not None and not args.headless:
+        parser.error("--rotate requires --headless")
     if args.headless and not args.export:
         parser.error("--headless requires --export")
     if args.bench_dir is not None:
@@ -412,6 +455,10 @@ def main(
         from gso import cli_analyze
 
         return cli_analyze.run(args)
+    if args.command == "report":
+        from gso import cli_report
+
+        return cli_report.run(args)
     if args.command == "compare":
         from gso import cli_compare
 

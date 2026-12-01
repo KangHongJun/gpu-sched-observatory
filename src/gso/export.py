@@ -5,7 +5,9 @@ from __future__ import annotations
 import contextlib
 import csv
 import os
+import re
 import tempfile
+import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
@@ -119,16 +121,19 @@ def read_jsonl(path) -> list[Record]:
 class _Stream:
     """Appending writer, flushed after every ``write``.
 
-    Data goes to ``<path>.partial`` (a stale one is overwritten); the target is untouched until
+    Data goes to ``<path>.partial``; the target is untouched until
     ``commit()`` atomically replaces it. ``commit()`` with zero records keeps the target and removes
     the partial. ``close()`` just closes, leaving the partial in place when it holds data (use it
     after an I/O error); a stream dropped without either leaves the flushed data in the partial.
+    A non-empty partial left by an earlier run that ended abruptly is not overwritten: it is
+    renamed to ``<path>.partial.<n>`` (the first free n), named in ``preserved``.
     """
 
     def __init__(self, path) -> None:
         self.path = Path(path)
         self.partial_path = self.path.with_name(self.path.name + ".partial")
         self.count = 0
+        self.preserved: Path | None = _preserve(self.partial_path)
         self._f = open(self.partial_path, "w", encoding="utf-8", newline="")  # noqa: SIM115
         try:
             self._start()
@@ -138,6 +143,10 @@ class _Stream:
             with contextlib.suppress(OSError):
                 self.partial_path.unlink()
             raise
+
+    @property
+    def target(self) -> str:
+        return str(self.path)
 
     def _start(self) -> None:
         pass
@@ -192,8 +201,121 @@ class CsvStream(_Stream):
         self._csv.writerow(csv_row(r))
 
 
+def _preserve(partial: Path) -> Path | None:
+    """Move a non-empty leftover partial out of the way; return where it went."""
+    try:
+        if partial.stat().st_size == 0:
+            return None
+    except OSError:
+        return None
+    n = 1
+    while True:
+        dest = partial.with_name(f"{partial.name}.{n}")
+        if not dest.exists():
+            os.replace(partial, dest)
+            return dest
+        n += 1
+
+
 def open_stream(path) -> _Stream:
     return (JsonlStream if _format_of(path) == "jsonl" else CsvStream)(path)
+
+
+def part_path(path, n: int) -> Path:
+    """``obs.jsonl`` -> ``obs-0003.jsonl``."""
+    p = Path(path)
+    return p.with_name(f"{p.stem}-{n:04d}{p.suffix}")
+
+
+class RotatingStream:
+    """A stream that starts a new numbered file every ``period_s`` seconds.
+
+    Files are ``<stem>-0001<suffix>``, ``<stem>-0002<suffix>``... next to ``path``; each is
+    written through its own ``.partial`` and committed when the next one starts, so a crash
+    loses at most the open part's commit (its data stays in the partial). Numbering continues
+    after the highest part already present, so a restarted run never overwrites earlier parts.
+    Rotation happens on ``write`` and only after the open part holds data. Same interface as
+    a single stream: ``write``, ``commit``, ``close``, ``count``, ``partial_path``.
+    """
+
+    def __init__(
+        self, path, period_s: float, clock: Callable[[], float] = time.monotonic
+    ):
+        if not period_s > 0:
+            raise ValueError(f"rotation period must be > 0, got {period_s}")
+        self.path = Path(path)
+        self.period_s = period_s
+        self._clock = clock
+        self.files: list[Path] = []  # committed parts, in order
+        self.preserved: Path | None = None
+        self._done = 0
+        self._next = self._first_free()
+        self._cur = open_stream(part_path(self.path, self._next))
+        self._next += 1
+        self._started = clock()
+        self._finished = False
+
+    def _first_free(self) -> int:
+        pat = re.compile(
+            re.escape(self.path.stem)
+            + r"-(\d{4,})"
+            + re.escape(self.path.suffix)
+            + r"(\.partial(\.\d+)?)?$"
+        )
+        nums = [
+            int(m.group(1))
+            for f in self.path.parent.iterdir()
+            if (m := pat.match(f.name))
+        ]
+        return max(nums, default=0) + 1
+
+    @property
+    def count(self) -> int:
+        return self._done + (0 if self._finished else self._cur.count)
+
+    @property
+    def partial_path(self) -> Path:
+        return self._cur.partial_path
+
+    @property
+    def target(self) -> str:
+        """For messages: the parts written, e.g. ``obs-0001.jsonl .. obs-0004.jsonl``."""
+        files = self.files or [self._cur.path]
+        if len(files) == 1:
+            return str(files[0])
+        return f"{files[0]} .. {files[-1].name} ({len(files)} files)"
+
+    def _rotate(self) -> None:
+        new = open_stream(part_path(self.path, self._next))
+        try:
+            self._cur.commit()
+        except BaseException:
+            new.close()
+            raise
+        self.files.append(self._cur.path)
+        self._done += self._cur.count
+        self._cur = new
+        self._next += 1
+        self._started = self._clock()
+
+    def write(self, records: Iterable[Record]) -> int:
+        if self._cur.count and self._clock() - self._started >= self.period_s:
+            self._rotate()
+        return self._cur.write(records)
+
+    def close(self) -> None:
+        self._cur.close()
+
+    def commit(self) -> None:
+        if self._finished:
+            return
+        if self._cur.count:
+            self._cur.commit()
+            self.files.append(self._cur.path)
+            self._done += self._cur.count
+        else:
+            self._cur.close()
+        self._finished = True
 
 
 class Drainer:

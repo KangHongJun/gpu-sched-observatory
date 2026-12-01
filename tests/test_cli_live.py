@@ -123,7 +123,8 @@ def run_main(argv, ft=None):
 @pytest.mark.parametrize(
     "argv",
     [
-        ["--headless", "--export", "{p}/o.jsonl"],  # no duration
+        ["--rotate", "60", "--export", "{p}/o.jsonl"],  # rotate w/o headless
+        ["--headless", "--rotate", "0", "--export", "{p}/o.jsonl"],
         ["--headless", "--duration", "5"],  # no export
         ["--duration", "5", "--export", "{p}/o.jsonl"],  # duration w/o headless
         ["--headless", "--duration", "0", "--export", "{p}/o.jsonl"],
@@ -587,3 +588,107 @@ def test_build_collection_prints_dcgm_index_warning(monkeypatch, capsys):
     )
     cli.build_collection(args)
     assert "gso: warning: --dcgm-gpu-index 0" in capsys.readouterr().err
+
+
+# ---- long runs: no duration, rotation, leftovers, SIGTERM ------------------------------
+
+
+def pushing_until(stop_after):
+    """on_sleep that pushes one record per sleep and presses Ctrl-C after ``stop_after``."""
+
+    def on_sleep(n):
+        for c in FakeCollector.made:
+            c.buffer.push(mk(100 + n, f"s{n}"))
+        if n >= stop_after:
+            raise KeyboardInterrupt
+
+    return on_sleep
+
+
+def test_headless_without_duration_runs_until_interrupted(tmp_path, fake_collector):
+    out = tmp_path / "o.jsonl"
+    code, ft = run_main(
+        ["live", "--gpu", "1", "--headless", "--export", str(out)],
+        FakeTime(pushing_until(50)),
+    )
+    assert code == 130 and len(ft.sleeps) == 50
+    assert len(read_jsonl(out)) == 50  # committed, not left in a partial
+    assert not (tmp_path / "o.jsonl.partial").exists()
+
+
+def test_headless_rotation_writes_numbered_parts(tmp_path, fake_collector, capsys):
+    out = tmp_path / "o.jsonl"
+    argv = ["live", "--gpu", "1", "--headless", "--export", str(out), "--rotate", "10"]
+    code, ft = run_main([*argv, "--duration", "35"], FakeTime(pushing_until(10**6)))
+    assert code == 0
+    parts = sorted(p.name for p in tmp_path.iterdir())
+    assert parts == ["o-0001.jsonl", "o-0002.jsonl", "o-0003.jsonl", "o-0004.jsonl"]
+    recs = [r for p in sorted(tmp_path.iterdir()) for r in read_jsonl(p)]
+    assert [r.metric for r in recs] == [f"s{n}" for n in range(1, len(ft.sleeps) + 1)]
+    err = capsys.readouterr().err
+    assert "o-0001.jsonl .. o-0004.jsonl (4 files)" in err
+    # a second run continues the numbering instead of overwriting
+    first = (tmp_path / "o-0001.jsonl").read_bytes()
+    run_main([*argv, "--duration", "5"], FakeTime(pushing_until(10**6)))
+    assert (tmp_path / "o-0005.jsonl").exists()
+    assert (tmp_path / "o-0001.jsonl").read_bytes() == first
+
+
+def test_leftover_partial_is_kept_not_overwritten(tmp_path, fake_collector, capsys):
+    out = tmp_path / "o.jsonl"
+    old = tmp_path / "o.jsonl.partial"
+    old.write_text('{"earlier": 1}\n')
+    (tmp_path / "o.jsonl.partial.1").write_text("taken\n")
+    code, _ = run_main(
+        ["live", "--gpu", "1", "--headless", "--duration", "2", "--export", str(out)],
+        FakeTime(pushing_until(10**6)),
+    )
+    assert code == 0
+    assert (tmp_path / "o.jsonl.partial.2").read_text() == '{"earlier": 1}\n'
+    assert (tmp_path / "o.jsonl.partial.1").read_text() == "taken\n"
+    assert "kept unfinished data from an earlier run" in capsys.readouterr().err
+
+
+def test_sigterm_ends_a_headless_run_like_ctrl_c(tmp_path, fake_collector):
+    import signal
+
+    before = signal.getsignal(signal.SIGTERM)
+    out = tmp_path / "o.jsonl"
+
+    def on_sleep(n):
+        for c in FakeCollector.made:
+            c.buffer.push(mk(100 + n))
+        if n == 3:
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+
+    code, _ = run_main(
+        ["live", "--gpu", "1", "--headless", "--export", str(out)], FakeTime(on_sleep)
+    )
+    assert code == 130 and len(read_jsonl(out)) == 3
+    assert signal.getsignal(signal.SIGTERM) is before
+
+
+def test_a_second_stop_signal_during_cleanup_does_not_lose_the_export(
+    tmp_path, fake_collector
+):
+    import signal
+
+    out = tmp_path / "o.jsonl"
+    before = signal.getsignal(signal.SIGINT)
+
+    def on_sleep(n):
+        for c in FakeCollector.made:
+            c.buffer.push(mk(100 + n))
+        if n == 3:
+            handler = signal.getsignal(signal.SIGTERM)
+            try:
+                handler(signal.SIGTERM, None)
+            finally:  # the duplicate, as `timeout` + `uv run` deliver it
+                assert signal.getsignal(signal.SIGTERM) is signal.SIG_IGN
+                assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+
+    code, _ = run_main(
+        ["live", "--gpu", "1", "--headless", "--export", str(out)], FakeTime(on_sleep)
+    )
+    assert code == 130 and len(read_jsonl(out)) == 3
+    assert signal.getsignal(signal.SIGINT) is before

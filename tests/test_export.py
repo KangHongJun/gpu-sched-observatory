@@ -373,3 +373,49 @@ def test_drain_interrupted_after_overwrite_counts_lost_once():
     d.drain()
     assert d.lost == 4  # not doubled
     assert sink.items == recs[4:]
+
+
+# ---- RotatingStream -----------------------------------------------------------------
+
+
+def _rec(ts):
+    from gso.record import Quality, Record, Scope
+
+    return Record(
+        ts, "GPU-x", "gpu.util", 1.0, "%", "nvml", Scope.DEVICE, Quality.MEASURED
+    )
+
+
+def test_rotating_stream_parts_counts_and_crash(tmp_path):
+    from gso.export import RotatingStream
+
+    now = [0.0]
+    s = RotatingStream(tmp_path / "r.csv", 10, clock=lambda: now[0])
+    s.write([_rec(1)])
+    now[0] = 9.9
+    s.write([_rec(2)])  # same part
+    now[0] = 10.0
+    s.write([_rec(3), _rec(4)])  # rotates first
+    assert s.count == 4 and [p.name for p in s.files] == ["r-0001.csv"]
+    assert s.partial_path.name == "r-0002.csv.partial"
+    s.close()  # abrupt end: part 2 stays as a partial with its data
+    assert (tmp_path / "r-0001.csv").read_text().count("\n") == 3  # header + 2
+    assert (tmp_path / "r-0002.csv.partial").read_text().count("\n") == 3
+    # a new run starts after both the committed part and the leftover partial
+    s2 = RotatingStream(tmp_path / "r.csv", 10, clock=lambda: now[0])
+    assert s2.partial_path.name == "r-0003.csv.partial"
+    s2.commit()  # nothing written: no empty part is left behind
+    assert not (tmp_path / "r-0003.csv").exists() and s2.count == 0
+
+
+def test_rotating_stream_does_not_rotate_an_empty_part(tmp_path):
+    from gso.export import RotatingStream
+
+    now = [0.0]
+    s = RotatingStream(tmp_path / "r.jsonl", 1, clock=lambda: now[0])
+    now[0] = 100.0
+    s.write([])  # nothing yet: no rotation into an empty file
+    s.write([_rec(1)])
+    s.commit()
+    assert [p.name for p in tmp_path.iterdir()] == ["r-0001.jsonl"]
+    assert s.count == 1 and s.target.endswith("r-0001.jsonl")
