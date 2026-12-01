@@ -21,7 +21,7 @@ from gso.bench.runner import (
 )
 from gso.bench.telemetry import NvmlDcgmTelemetry
 from gso.bench.workloads import ALL_WORKLOADS, WORKLOADS
-from gso.capability import detect
+from gso.capability import dcgm_index_for, detect
 
 EXIT_USAGE = 2
 EXIT_ABORTED = 3
@@ -210,7 +210,11 @@ def _on_sigterm(signum, frame):
 def run(args) -> int:
     err = sys.stderr
     dcgmi_cmd = shlex.split(args.dcgmi_cmd)
-    caps = detect(dcgmi_cmd=dcgmi_cmd, dcgm_gpu_index=args.dcgm_gpu_index)
+    caps = detect(
+        dcgmi_cmd=dcgmi_cmd, dcgm_gpu_index=args.dcgm_gpu_index, gpu_index=args.gpu
+    )
+    if caps.dcgm.warning:
+        print(f"gso bench: warning: {caps.dcgm.warning}", file=err)
     if args.profile and not caps.nsys_path:
         print(
             "gso bench: --profile needs nsys, which was not found (set NSYS or put nsys on PATH)",
@@ -236,7 +240,7 @@ def run(args) -> int:
             args.gpu,
             caps.dcgm.fields if caps.dcgm.available else {},
             dcgmi_cmd=dcgmi_cmd,
-            dcgm_gpu_index=args.dcgm_gpu_index,
+            dcgm_gpu_index=dcgm_index_for(caps, args.gpu, args.dcgm_gpu_index),
         ),
         profiler=default_profiler(caps) if args.profile else None,
     )

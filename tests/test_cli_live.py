@@ -78,6 +78,7 @@ def test_build_live_wires_collector_without_starting(monkeypatch):
     assert seen == {
         "dcgmi_cmd": ["docker", "exec", "gso-dcgm", "dcgmi"],
         "dcgm_gpu_index": 0,
+        "gpu_index": 1,
     }
     c = app._collector
     assert isinstance(c, Collector)
@@ -576,6 +577,17 @@ def test_staleness_window_follows_slower_source(fake_collector):
     assert age(0.1, 1000) == 3_000_000_000  # fast NVML, default DCGM: no N/A flicker
     assert age(1.0, 5000) == 15_000_000_000  # slow DCGM interval is honoured
     assert age(2.0, 200) == 6_000_000_000
+
+
+def test_build_collection_prints_dcgm_index_warning(monkeypatch, capsys):
+    c = caps()
+    c.dcgm.warning = "--dcgm-gpu-index 0 is not host GPU 1 in DCGM"
+    monkeypatch.setattr(cli, "detect", lambda **kw: c)
+    args = cli.build_parser().parse_args(
+        ["live", "--gpu", "1", "--dcgm-gpu-index", "0"]
+    )
+    cli.build_collection(args)
+    assert "gso: warning: --dcgm-gpu-index 0" in capsys.readouterr().err
 
 
 # ---- long runs: no duration, rotation, leftovers, SIGTERM ------------------------------

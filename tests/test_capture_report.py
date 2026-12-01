@@ -18,6 +18,7 @@ KEYS = {
     "window_s",
     "ctx",
     "kernel",
+    "kernel_breakdown",
     "interprocess_overlap",
     "dropped_hints",
     "raw_counts",
@@ -70,6 +71,7 @@ def test_global_fixture_gpu1():
     assert k["duration_ms"]["n"] is None and k["duration_ms"]["p50_ms"] is None
     assert k["launch_to_start_ms"]["p50_ms"] is None
     assert s["interprocess_overlap"] is None
+    assert s["kernel_breakdown"] is None
     joined = " ".join(s["notes"])
     assert "restore_save" in joined and "hold" in joined
     assert "SM" in joined  # overlap is not simultaneous SM execution
@@ -92,6 +94,66 @@ def test_launched_fixture():
     assert len(s["kernel"]["pids"]) == 1
     assert s["interprocess_overlap"] is None
     assert any("실행한 프로세스" in n for n in s["notes"])
+    b = s["kernel_breakdown"]
+    assert b["kernels"] == 2000
+    cats = {c["category"]: c for c in b["categories"]}
+    assert cats["gemm"]["count"] == 1998 and cats["gemm"]["share"] > 0.9
+    assert b["matrix_precision"]["fp32_share"] == 1.0  # ampere_sgemm: SIMT fp32
+    assert b["attention_upper_bound_share"] == 0.0
+    assert b["memory_ops"] == []  # the fixture has no memcpy table
+    assert 0 < b["gpu"]["busy_share"] <= 1
+
+
+def test_launched_other_gpu_has_empty_breakdown():
+    s = build_summary(LAUNCHED, gpu=0, mode="launched", masked=True)
+    assert s["kernel_breakdown"]["kernel_time_ms"] is None
+
+
+def _with_memcpy(tmp_path):
+    import shutil
+
+    dst = tmp_path / "m.sqlite"
+    shutil.copy(LAUNCHED, dst)
+    c = sqlite3.connect(dst)
+    gpid, dev, start = c.execute(
+        "SELECT globalPid, deviceId, start FROM CUPTI_ACTIVITY_KIND_KERNEL LIMIT 1"
+    ).fetchone()
+    c.execute(
+        "CREATE TABLE CUPTI_ACTIVITY_KIND_MEMCPY (start INT, end INT, deviceId INT,"
+        " globalPid INT, copyKind INT, srcKind INT, dstKind INT, bytes INT)"
+    )
+    c.execute("CREATE TABLE ENUM_CUDA_MEMCPY_OPER (id INT, name TEXT, label TEXT)")
+    c.execute(
+        "INSERT INTO ENUM_CUDA_MEMCPY_OPER VALUES (1, 'CUDA_MEMCPY_KIND_HTOD', 'Host-to-Device')"
+    )
+    c.execute("CREATE TABLE ENUM_CUDA_MEM_KIND (id INT, name TEXT, label TEXT)")
+    c.execute("INSERT INTO ENUM_CUDA_MEM_KIND VALUES (0, 'X', 'Pageable')")
+    rows = [(start - 2000, start - 1000, dev, gpid, 1, 0, 2, 1 << 20)] * 2
+    # another device: excluded
+    rows.append((start - 900, start - 800, dev + 5, gpid, 1, 0, 2, 8))
+    c.executemany(
+        "INSERT INTO CUPTI_ACTIVITY_KIND_MEMCPY VALUES (?,?,?,?,?,?,?,?)", rows
+    )
+    c.execute(
+        "CREATE TABLE CUPTI_ACTIVITY_KIND_MEMSET (start INT, end INT, deviceId INT,"
+        " globalPid INT, bytes INT)"
+    )
+    c.execute(
+        "INSERT INTO CUPTI_ACTIVITY_KIND_MEMSET VALUES (?,?,?,?,?)",
+        (start - 500, start - 400, dev, gpid, 64),
+    )
+    c.commit()
+    c.close()
+    return dst
+
+
+def test_launched_memory_ops(tmp_path):
+    s = build_summary(_with_memcpy(tmp_path), gpu=1, mode="launched", masked=True)
+    ops = {m["kind"]: m for m in s["kernel_breakdown"]["memory_ops"]}
+    assert set(ops) == {"memcpy Host-to-Device (Pageable)", "memset"}
+    assert ops["memcpy Host-to-Device (Pageable)"]["count"] == 2
+    assert ops["memcpy Host-to-Device (Pageable)"]["bytes"] == 2 << 20
+    assert ops["memcpy Host-to-Device (Pageable)"]["time_ms"] == pytest.approx(0.002)
 
 
 def test_launched_other_gpu_excludes_kernels():

@@ -308,3 +308,20 @@ def test_out_dir_not_created_before_capture_runs(tmp_path, fake, monkeypatch):
     assert not out.exists()  # validation alone creates nothing
     assert run(["--gpu", "1", "--out", str(out)]) == 0
     assert seen["existed"]
+
+
+def test_format_breakdown_lines():
+    from gso.cli_capture import format_breakdown_lines
+    from gso.trace.report import build_summary
+
+    fix = Path(__file__).parent / "fixtures" / "nsys_launched_min.sqlite"
+    s = build_summary(fix, gpu=1, mode="launched", masked=True)
+    lines = format_breakdown_lines(s["kernel_breakdown"], name_width=20)
+    text = "\n".join(lines)
+    assert "kernel time by category" in text and "gemm" in text
+    assert "tensor core 0.0%, fp32 100.0%" in text
+    assert "attention kernels: 0.0%" in text
+    tops = lines[lines.index("top kernels by time:") + 1 :]
+    assert tops and all(len(t.split("x  ", 1)[1]) <= 20 for t in tops)
+    assert format_breakdown_lines(None) == []
+    assert format_breakdown_lines({"kernel_time_ms": None}) == []

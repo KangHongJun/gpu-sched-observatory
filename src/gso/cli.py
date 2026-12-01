@@ -27,13 +27,23 @@ def format_doctor(caps: Capabilities) -> str:
     elif not caps.gpus:
         lines.append("  (none found)")
     else:
-        lines.append(f"  {'idx':<4}{'name':<28}{'driver':<14}MIG")
+        d = caps.dcgm
+        lines.append(f"  {'idx':<4}{'name':<28}{'driver':<14}{'MIG':<5}DCGM id")
         for g in caps.gpus:
             mig = "on" if g.mig_enabled else "off"
-            lines.append(f"  {g.index:<4}{g.name:<28}{g.driver:<14}{mig}")
+            did = d.gpu_map.get(g.uuid)
+            did_s = str(did) if did is not None else ("-" if d.gpu_map else "N/A")
+            lines.append(f"  {g.index:<4}{g.name:<28}{g.driver:<14}{mig:<5}{did_s}")
     d = caps.dcgm
     if d.available:
-        lines.append("DCGM: available")
+        how = (
+            f" (probed DCGM GPU {d.gpu_index}: {d.index_source})"
+            if d.index_source
+            else ""
+        )
+        lines.append(f"DCGM: available{how}")
+        if d.warning:
+            lines.append(f"  warning: {d.warning}")
         for fid in DCGM_FIELD_IDS:
             mark = "✓" if d.fields.get(fid) else "✗"
             lines.append(f"  {mark} {fid} {_FIELD_NAMES[fid]}")
@@ -94,7 +104,11 @@ def build_collection(args):
     from gso.collector import Collector
 
     dcgmi_cmd = shlex.split(args.dcgmi_cmd)
-    caps = detect(dcgmi_cmd=dcgmi_cmd, dcgm_gpu_index=args.dcgm_gpu_index)
+    caps = detect(
+        dcgmi_cmd=dcgmi_cmd, dcgm_gpu_index=args.dcgm_gpu_index, gpu_index=args.gpu
+    )
+    if caps.dcgm.warning:
+        print(f"gso: warning: {caps.dcgm.warning}", file=sys.stderr)
     buffer = RingBuffer(live_buffer_capacity(args.interval, args.dcgm_interval_ms))
     collector = Collector(
         buffer,
@@ -370,9 +384,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="benchmark results directory (from `gso bench`) shown in the F5 Compare view",
     )
-    from gso import cli_bench, cli_capture, cli_compare, cli_report
+    from gso import cli_analyze, cli_bench, cli_capture, cli_compare, cli_report
 
     cli_capture.add_parser(sub)
+    cli_analyze.add_parser(sub)
     cli_bench.add_parser(sub)
     cli_compare.add_parser(sub)
     cli_report.add_parser(sub)
@@ -436,6 +451,10 @@ def main(
 
         cli_bench.validate(parser, args)
         return cli_bench.run(args)
+    if args.command == "analyze":
+        from gso import cli_analyze
+
+        return cli_analyze.run(args)
     if args.command == "report":
         from gso import cli_report
 
