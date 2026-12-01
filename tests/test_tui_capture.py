@@ -169,13 +169,14 @@ async def test_running_state_f4_ignored_and_dcgm_marked():
     app = make(r)
     async with app.run_test(size=(120, 35)) as pilot:
         await settle(pilot)
-        assert "캡처 중" not in text(app, "sm-active")
+        assert "캡처 중" not in text(app, "history")
         await start_capture(app, pilot)
         assert await until(pilot, r.started.is_set)
         await settle(pilot)
         assert "capture running" in text(app, "status")
-        assert "캡처 중" in text(app, "sm-active") and "[" in text(app, "sm-active")
-        assert "캡처 중" not in text(app, "nvdec")  # NVML value, not DCGM
+        first = text(app, "history").splitlines()[0]
+        assert "DCGM 캡처 중" in first  # DCGM charts stay, marked
+        assert "캡처 중" not in text(app, "header")  # NVML values are not marked
         await pilot.press("f4")
         await settle(pilot)
         assert "already running" in text(app, "status")
@@ -183,7 +184,7 @@ async def test_running_state_f4_ignored_and_dcgm_marked():
         r.release.set()
         assert await until(pilot, lambda: not app._capture_running)
         await settle(pilot)
-        assert "캡처 중" not in text(app, "sm-active")
+        assert "캡처 중" not in text(app, "history")
         assert "capture running" not in text(app, "status")
         assert len(r.calls) == 1
 

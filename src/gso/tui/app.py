@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from typing import ClassVar
 
+from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
@@ -29,13 +30,13 @@ from gso.tui.capture_job import (
 from gso.tui.timeline_view import ConfirmCaptureScreen, capture_label, timeline_text
 from gso.tui.widgets import (
     NA,
-    bar,
+    braille_chart,
+    fmt_pct,
     fmt_power,
     fmt_temp,
     fmt_vram,
     latest,
     process_rows,
-    sparkline,
 )
 
 # /proc/<pid>/comm is cut to 15 chars, so the MPS server appears as "nvidia-cuda-mps".
@@ -43,20 +44,23 @@ from gso.tui.widgets import (
 # never holds a compute context on the watched GPU, so it cannot cause a false ON.
 MPS_COMM_PREFIX = "nvidia-cuda-mps"
 _S = 1_000_000_000
-HISTORY_S = 60
+HISTORY_MAX_S = 300  # the live buffer keeps about five minutes
+# history charts: (label, metric, colour), one small chart each, in this order
+_CHART_DCGM = [
+    ("GPU Active (GR)", "dcgm.gr_engine_active", "green"),
+    ("SM Active", "dcgm.sm_active", "cyan"),
+    ("SM Occupancy", "dcgm.sm_occupancy", "bright_blue"),
+    ("Tensor Active", "dcgm.tensor_active", "magenta"),
+    ("DRAM Active", "dcgm.dram_active", "yellow"),
+]
+# shown on top only when DCGM is unavailable, so the screen still has a measured line
+_CHART_NVML = ("GPU Util (NVML)", "gpu.util", "white")
 NOTICE_S = 5
 FOOTER = "F2 Metrics | F3 Timeline | F4 Capture | F5 Compare"
-_BARS = [
-    ("gr-engine", "GR Engine", "dcgm.gr_engine_active"),
-    ("sm-active", "SM Active", "dcgm.sm_active"),
-    ("sm-occupancy", "SM Occupancy", "dcgm.sm_occupancy"),
-    ("tensor-active", "Tensor Active", "dcgm.tensor_active"),
-    ("dram-active", "DRAM Active", "dcgm.dram_active"),
-    ("nvdec", "NVDEC", "gpu.dec_util"),
-]
-_LABEL_W = 14
+_LABEL_W = 16
+_AXIS_W = _LABEL_W + 1  # chart label column plus the axis line
 EXIT_WAIT_S = 15
-CAPTURING = "캡처 중"  # DCGM values stay visible but are marked while nsys runs (RESULTS, Task 8)
+CAPTURING = "캡처 중"  # DCGM charts stay visible but are marked while nsys runs (RESULTS, Task 8)
 
 
 def _truncate(text: str, width: int) -> str:
@@ -69,13 +73,12 @@ class GsoApp(App):
     CSS = """
     Screen { layout: vertical; }
     #header { height: 1; text-style: bold; }
-    .bar { height: 1; }
     #metrics-view { height: 1fr; }
     #timeline-view { height: 1fr; display: none; overflow: hidden; }
     #compare-view { height: 1fr; display: none; overflow-x: auto; overflow-y: auto; }
     #compare-text { width: auto; height: auto; text-wrap: nowrap; text-overflow: clip; }
-    #proc-table { height: 1fr; min-height: 2; margin-top: 1; overflow: hidden; }
-    #history { height: 4; }
+    #proc-table { height: auto; max-height: 12; min-height: 2; overflow: hidden; }
+    #history { height: 1fr; min-height: 6; margin-top: 1; overflow: hidden; }
     #status { height: 1; }
     #footer { height: 1; }
     """
@@ -110,6 +113,8 @@ class GsoApp(App):
         self._clock_ns = clock_ns
         # a value is stale after three missed samples of the slower of the two sources
         self._max_age_ns = int(3 * max(interval_s, dcgm_interval_ms / 1000) * _S)
+        # one chart column per sample of the slower source, never finer than 1 s
+        self._bucket_ns = int(max(1.0, interval_s, dcgm_interval_ms / 1000) * _S)
         self._notice: tuple[str, int] | None = None
         self._runner = capture_runner or run_global_capture
         self._capture_duration_s = capture_duration_s
@@ -137,9 +142,6 @@ class GsoApp(App):
     def compose(self) -> ComposeResult:
         yield Static("", id="header", markup=False)
         with Vertical(id="metrics-view"):
-            with Vertical(id="bars", classes="bars"):
-                for wid, _, _ in _BARS:
-                    yield Static("", id=wid, classes="bar", markup=False)
             yield Static("", id="proc-table", markup=False)
             yield Static("", id="history", markup=False)
         yield Static("", id="timeline-view", markup=False)
@@ -278,7 +280,7 @@ class GsoApp(App):
 
     def refresh_view(self) -> None:
         now = self._clock_ns()
-        recs = self._buffer.snapshot(since_ns=now - (HISTORY_S + 2) * _S)
+        recs = self._buffer.snapshot(since_ns=now - (HISTORY_MAX_S + 2) * _S)
         cst = self._cstatus()
         age = self._max_age_ns
 
@@ -299,15 +301,10 @@ class GsoApp(App):
                 mps_text,
                 fmt_temp(val("gpu.temp")),
                 fmt_power(val("gpu.power")),
+                "NVDEC " + fmt_pct(val("gpu.dec_util")),
             ]
         )
         self.query_one("#header", Static).update(header)
-        mark = f" {CAPTURING}" if self._capture_running else ""
-        for wid, label, metric in _BARS:
-            tag = mark if metric.startswith("dcgm.") else ""
-            self.query_one(f"#{wid}", Static).update(
-                f"{label:<{_LABEL_W}}{bar(val(metric))}{tag}"
-            )
         self.query_one("#timeline-view", Static).update(
             timeline_text(self._capture_report)
         )
@@ -350,30 +347,61 @@ class GsoApp(App):
         }
 
     def _series(
-        self, recs: list[Record], metric: str, now: int, width: int
+        self, recs: list[Record], metric: str, now: int, n: int
     ) -> list[float | None]:
-        out: list[float | None] = [None] * width
-        newest = [-1] * width
+        """The newest value per bucket for the last ``n`` buckets, oldest first."""
+        out: list[float | None] = [None] * n
+        newest = [-1] * n
         for r in recs:
             if r.metric != metric or r.pid is not None:
                 continue
-            b = (now - r.ts_ns) // _S
-            if 0 <= b < width and r.ts_ns > newest[b]:
+            b = (now - r.ts_ns) // self._bucket_ns
+            if 0 <= b < n and r.ts_ns > newest[b]:
                 newest[b] = r.ts_ns
                 out[b] = r.value
-        out.reverse()  # oldest first
+        out.reverse()
         return out
 
-    def _history_text(self, recs: list[Record], now: int) -> str:
-        width = max(10, min(HISTORY_S, self.size.width - _LABEL_W - 1))
-        lines = [f"History (last {width} s)"]
-        for label, metric in (
-            ("GPU Util", "gpu.util"),
-            ("SM Active", "dcgm.sm_active"),
-        ):
-            line = sparkline(self._series(recs, metric, now, width), width)
-            lines.append(f"{label:<{_LABEL_W}}{line}")
-        return "\n".join(lines)
+    def _history_text(self, recs: list[Record], now: int) -> Text:
+        """One small 0-100 % chart per metric, stacked (small multiples): the DCGM lines
+        sit close together under load, so overlaid lines would hide each other."""
+        size = self.query_one("#history", Static).size
+        plot_w = max(10, (size.width or self.size.width) - _AXIS_W)
+        plot_h = max(2, (size.height or 6) - 2)  # title line + time axis
+        bucket_s = self._bucket_ns / _S
+        cols = min(2 * plot_w, int(HISTORY_MAX_S / bucket_s))
+        plot_w = (cols + 1) // 2
+        lines = list(_CHART_DCGM)
+        if not self._caps.dcgm.available:
+            lines.insert(0, _CHART_NVML)
+        base, extra = divmod(plot_h, len(lines))  # spread the leftover rows
+
+        out = Text(no_wrap=True, overflow="crop")
+        out.append(f"History, 0-100 % per chart (last {cols * bucket_s:.0f} s)")
+        if self._capture_running:
+            out.append(f"  DCGM {CAPTURING}")
+        for i, (label, metric, colour) in enumerate(lines):
+            panel_h = max(2, base + (1 if i < extra else 0))
+            cur = latest(recs, metric, None, now_ns=now, max_age_ns=self._max_age_ns)
+            side = [label, fmt_pct(None if cur is None else cur.value)]
+            grid = braille_chart(
+                [self._series(recs, metric, now, cols)], plot_w, panel_h
+            )
+            for r, row in enumerate(grid):
+                text = side[r] if r < len(side) else ""
+                out.append(f"\n{text:<{_LABEL_W}}│")
+                for ch, who in row:
+                    out.append(ch, style=colour if who is not None else None)
+        left = f"-{cols * bucket_s:.0f}s"
+        out.append(
+            "\n"
+            + " " * _LABEL_W
+            + "└"
+            + left
+            + "─" * max(0, plot_w - len(left) - 3)
+            + "now"
+        )
+        return out
 
     def _status_text(self, cst, now: int) -> str:
         parts: list[str] = []

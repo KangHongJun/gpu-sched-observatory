@@ -11,18 +11,13 @@ from dataclasses import dataclass
 from gso.record import Record
 
 NA = "N/A"
-GAP = "·"
-_BLOCKS = "▁▂▃▄▅▆▇█"
 
 
-def bar(value: float | None, width: int = 16) -> str:
-    """``[####----] 78%``. The fill is the value clamped to 0-100 rounded to the nearest cell (Python round, half to even);
-    the number shown is the rounded (unclamped) value. None or non-finite -> centred N/A, same total length."""
+def fmt_pct(value: float | None) -> str:
+    """``78%``; None or non-finite -> N/A (never 0)."""
     if value is None or not math.isfinite(value):
-        return f"[{NA.center(width)}] {NA}"
-    frac = min(max(value, 0.0), 100.0) / 100.0
-    fill = round(frac * width)
-    return f"[{'#' * fill}{'-' * (width - fill)}] {value:.0f}%"
+        return NA
+    return f"{value:.0f}%"
 
 
 def latest(
@@ -87,19 +82,58 @@ def process_rows(
     return rows
 
 
-def sparkline(values: list[float | None], width: int) -> str:
-    """Last ``width`` samples as block characters (0-100 scale); GAP for None."""
-    vals = values[-width:] if width > 0 else []
-    if not vals:
-        return GAP * max(width, 0)
-    out = []
-    for v in vals:
-        if v is None:
-            out.append(GAP)
-        else:
-            idx = round(min(max(v, 0.0), 100.0) / 100.0 * (len(_BLOCKS) - 1))
-            out.append(_BLOCKS[idx])
-    return "".join(out)
+# braille dot bits by (column 0-1, row 0-3 from the top) inside one character cell
+_DOT = ((0x01, 0x02, 0x04, 0x40), (0x08, 0x10, 0x20, 0x80))
+BRAILLE_BLANK = 0x2800
+
+
+def braille_chart(
+    series: list[list[float | None]], width: int, height: int
+) -> list[list[tuple[str, int | None]]]:
+    """Overlaid 0-100 line plots in braille, nvtop style.
+
+    Each series holds one value per dot column (two per character cell), oldest first;
+    only the newest ``2 * width`` are drawn, right-aligned. Consecutive known values are
+    joined by a vertical run so a series reads as a line; None draws nothing (a gap, never
+    0). Returns ``height`` rows of ``width`` cells as ``(char, owner)``: owner is the index
+    of the last series that set a dot in that cell (later series draw on top), None if the
+    cell is empty (char is a space).
+    """
+    if width < 1 or height < 1:
+        return []
+    cols, rows = 2 * width, 4 * height
+    bits = [[0] * width for _ in range(height)]
+    owner: list[list[int | None]] = [[None] * width for _ in range(height)]
+
+    def ydot(v: float) -> int:  # dot row from the top
+        if not math.isfinite(v):
+            v = 0.0
+        return rows - 1 - round(min(max(v, 0.0), 100.0) / 100.0 * (rows - 1))
+
+    for si, values in enumerate(series):
+        vals = list(values[-cols:])
+        vals = [None] * (cols - len(vals)) + vals
+        prev: int | None = None
+        for x, v in enumerate(vals):
+            if v is None:
+                prev = None
+                continue
+            y = ydot(v)
+            lo, hi = (y, y) if prev is None else (min(y, prev), max(y, prev))
+            for yy in range(lo, hi + 1):
+                if prev is not None and yy == prev and yy != y:
+                    continue  # the previous column already holds this dot
+                cy, cx = yy // 4, x // 2
+                bits[cy][cx] |= _DOT[x % 2][yy % 4]
+                owner[cy][cx] = si
+            prev = y
+    return [
+        [
+            (chr(BRAILLE_BLANK + b) if b else " ", owner[r][c])
+            for c, b in enumerate(bits[r])
+        ]
+        for r in range(height)
+    ]
 
 
 def fmt_vram(mib: float | None) -> str:
