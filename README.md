@@ -165,10 +165,10 @@ rule matches counts as `other` or `unknown`, not as a guess.
 
 ```bash
 # where the workload runs (another account, a container):
-nsys profile -t cuda --duration 10 -o pe python run_pe.py
+nsys profile -t cuda --duration 10 -o app python run_app.py
 # here:
-uv run gso analyze pe.nsys-rep            # or pe.sqlite from `nsys export --type sqlite`
-uv run gso analyze pe.sqlite --gpu 1 --out out/pe
+uv run gso analyze app.nsys-rep           # or app.sqlite from `nsys export --type sqlite`
+uv run gso analyze app.sqlite --gpu 1 --out out/app
 ```
 
 Prints the `gso capture` report, kernel breakdown included, for a file gso did not capture
