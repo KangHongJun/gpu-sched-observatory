@@ -21,7 +21,12 @@ from gso.bench.runner import (
 )
 from gso.bench.telemetry import NvmlDcgmTelemetry
 from gso.bench.workloads import ALL_WORKLOADS, WORKLOADS
-from gso.capability import dcgm_index_for, detect
+from gso.capability import (
+    DCGMI_CMD_HELP,
+    dcgm_index_for,
+    detect,
+    resolve_dcgmi_cmd,
+)
 
 EXIT_USAGE = 2
 EXIT_ABORTED = 3
@@ -134,8 +139,8 @@ def add_parser(sub) -> None:
     )
     p.add_argument(
         "--dcgmi-cmd",
-        default="dcgmi",
-        help='dcgmi command, e.g. "docker exec gso-dcgm dcgmi"',
+        default=None,
+        help=DCGMI_CMD_HELP,
     )
     p.add_argument(
         "--dcgm-gpu-index",
@@ -209,7 +214,7 @@ def _on_sigterm(signum, frame):
 
 def run(args) -> int:
     err = sys.stderr
-    dcgmi_cmd = shlex.split(args.dcgmi_cmd)
+    dcgmi_cmd, _ = resolve_dcgmi_cmd(args.dcgmi_cmd)
     caps = detect(
         dcgmi_cmd=dcgmi_cmd, dcgm_gpu_index=args.dcgm_gpu_index, gpu_index=args.gpu
     )

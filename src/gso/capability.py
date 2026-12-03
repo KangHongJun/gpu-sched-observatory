@@ -10,6 +10,7 @@ import contextlib
 import glob as _glob
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -251,6 +252,57 @@ def _mtime(path: str) -> float:
         return os.path.getmtime(path)
     except OSError:
         return 0.0
+
+
+DCGM_CONTAINER = "gso-dcgm"
+DCGMI_CMD_ENV = "GSO_DCGMI_CMD"
+DCGMI_CMD_HELP = (
+    'dcgmi command, e.g. "docker exec my-dcgm dcgmi". Default: $GSO_DCGMI_CMD if set, '
+    "else the gso-dcgm container if it is running (gso dcgm start), else dcgmi"
+)
+
+
+def container_running(
+    name: str, run: Callable = subprocess.run, which=shutil.which
+) -> bool:
+    """True if docker is on PATH and the container ``name`` is running."""
+    if which("docker") is None:
+        return False
+    try:
+        r = run(
+            ["docker", "inspect", "-f", "{{.State.Running}}", name],
+            capture_output=True,
+            text=True,
+            timeout=RUN_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and r.stdout.strip() == "true"
+
+
+def resolve_dcgmi_cmd(
+    arg: str | None,
+    *,
+    environ=None,
+    run: Callable = subprocess.run,
+    which: Callable = shutil.which,
+) -> tuple[list[str], str]:
+    """The dcgmi command to use and where it came from, first match wins:
+    ``--dcgmi-cmd``, the GSO_DCGMI_CMD environment variable, a running ``gso-dcgm``
+    container (``docker exec gso-dcgm dcgmi``), else plain ``dcgmi``.
+    """
+    environ = os.environ if environ is None else environ
+    if arg:
+        return shlex.split(arg), "--dcgmi-cmd"
+    env = environ.get(DCGMI_CMD_ENV, "").strip()
+    if env:
+        return shlex.split(env), DCGMI_CMD_ENV
+    if container_running(DCGM_CONTAINER, run=run, which=which):
+        return ["docker", "exec", DCGM_CONTAINER, "dcgmi"], (
+            f"container {DCGM_CONTAINER} is running"
+        )
+    return ["dcgmi"], "default"
 
 
 def _find_nsys(environ, which, glob) -> str | None:
