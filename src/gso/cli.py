@@ -9,7 +9,13 @@ import time
 from pathlib import Path
 
 from gso import __version__
-from gso.capability import DCGM_FIELD_IDS, Capabilities, detect
+from gso.capability import (
+    DCGM_FIELD_IDS,
+    DCGMI_CMD_HELP,
+    Capabilities,
+    detect,
+    resolve_dcgmi_cmd,
+)
 
 _FIELD_NAMES = {
     1001: "gr_engine_active",
@@ -20,7 +26,7 @@ _FIELD_NAMES = {
 }
 
 
-def format_doctor(caps: Capabilities) -> str:
+def format_doctor(caps: Capabilities, dcgmi: tuple[str, str] | None = None) -> str:
     lines = ["GPUs"]
     if caps.nvml_error:
         lines.append(f"  (none: {caps.nvml_error})")
@@ -49,6 +55,8 @@ def format_doctor(caps: Capabilities) -> str:
             lines.append(f"  {mark} {fid} {_FIELD_NAMES[fid]}")
     else:
         lines.append(f"DCGM: unavailable - {d.reason}")
+    if dcgmi is not None:
+        lines.append(f"  dcgmi command: {dcgmi[0]} ({dcgmi[1]})")
     lines.append(f"nsys: {caps.nsys_path or 'N/A'}")
     root = "yes" if caps.is_root else "no (captures mask other users' PIDs)"
     lines.append(f"root: {root}")
@@ -103,7 +111,7 @@ def build_collection(args):
     from gso.buffer import RingBuffer
     from gso.collector import Collector
 
-    dcgmi_cmd = shlex.split(args.dcgmi_cmd)
+    dcgmi_cmd, _ = resolve_dcgmi_cmd(args.dcgmi_cmd)
     caps = detect(
         dcgmi_cmd=dcgmi_cmd, dcgm_gpu_index=args.dcgm_gpu_index, gpu_index=args.gpu
     )
@@ -304,8 +312,8 @@ def build_parser() -> argparse.ArgumentParser:
     doc = sub.add_parser("doctor", help="report what can be measured on this machine")
     doc.add_argument(
         "--dcgmi-cmd",
-        default="dcgmi",
-        help='dcgmi command, e.g. "docker exec gso-dcgm dcgmi"',
+        default=None,
+        help=DCGMI_CMD_HELP,
     )
     doc.add_argument(
         "--dcgm-gpu-index",
@@ -339,8 +347,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     live.add_argument(
         "--dcgmi-cmd",
-        default="dcgmi",
-        help='dcgmi command, e.g. "docker exec gso-dcgm dcgmi"',
+        default=None,
+        help=DCGMI_CMD_HELP,
     )
     live.add_argument(
         "--dcgm-gpu-index",
@@ -384,13 +392,21 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="benchmark results directory (from `gso bench`) shown in the F5 Compare view",
     )
-    from gso import cli_analyze, cli_bench, cli_capture, cli_compare, cli_report
+    from gso import (
+        cli_analyze,
+        cli_bench,
+        cli_capture,
+        cli_compare,
+        cli_dcgm,
+        cli_report,
+    )
 
     cli_capture.add_parser(sub)
     cli_analyze.add_parser(sub)
     cli_bench.add_parser(sub)
     cli_compare.add_parser(sub)
     cli_report.add_parser(sub)
+    cli_dcgm.add_parser(sub)
     return parser
 
 
@@ -469,8 +485,11 @@ def main(
             return run_headless(args, sleep=sleep, clock=clock)
         return run_interactive(args, clock=clock)
     if args.command == "doctor":
-        caps = detect(
-            dcgmi_cmd=shlex.split(args.dcgmi_cmd), dcgm_gpu_index=args.dcgm_gpu_index
-        )
-        print(format_doctor(caps))
+        dcgmi_cmd, source = resolve_dcgmi_cmd(args.dcgmi_cmd)
+        caps = detect(dcgmi_cmd=dcgmi_cmd, dcgm_gpu_index=args.dcgm_gpu_index)
+        print(format_doctor(caps, dcgmi=(shlex.join(dcgmi_cmd), source)))
+    if args.command == "dcgm":
+        from gso import cli_dcgm
+
+        return cli_dcgm.run(args)
     return 0
