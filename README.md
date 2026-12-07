@@ -16,6 +16,7 @@ are estimates and the tool says so on screen.
 | Command | What you get |
 |---|---|
 | `gso doctor` | What can be measured on this machine: GPUs, driver, MIG, DCGM, nsys, root, MPS. |
+| `gso dcgm` | Starts, stops or shows the DCGM container (`gso-dcgm`) the other commands then use on their own. |
 | `gso live` | A terminal screen for one GPU: a header with temperature, power and NVDEC, a per-process table, and history charts, one per DCGM metric (GPU Active (GR), SM Active, SM Occupancy, Tensor Active, DRAM Active; up to 5 minutes, as wide as the terminal). `F2` metrics, `F3` timeline, `F4` capture, `F5` compare. |
 | `gso capture` | One on-demand Nsight Systems capture (5 to 10 s). Writes a JSON summary and a text timeline of context intervals. A launched capture adds a kernel breakdown. |
 | `gso analyze` | The same report for an nsys file captured elsewhere (another account, a container). |
@@ -51,9 +52,9 @@ this screenshot was rendered from the stored capture without live collection:
 - [`uv`](https://docs.astral.sh/uv/) is used in the examples below.
 - Optional, each unlocks more:
   - **DCGM** (`dcgmi` and a running host engine, for example the NVIDIA DCGM container) for
-    SM Active, SM Occupancy, Tensor Active and DRAM Active. Without it those rows are `N/A`
-    and everything else still works. Use `--dcgmi-cmd "docker exec <container> dcgmi"` when
-    DCGM runs in a container. gso finds the GPU's DCGM id by its UUID (`dcgmi discovery -l`),
+    SM Active, SM Occupancy, Tensor Active and DRAM Active. Without it those charts are
+    empty and everything else still works. `gso dcgm start --gpus all` runs it in a
+    container (see [Setting up another server](#setting-up-another-server)). gso finds the GPU's DCGM id by its UUID (`dcgmi discovery -l`),
     so a container that numbers GPUs differently needs no extra option; `--dcgm-gpu-index`
     overrides the lookup.
   - **Nsight Systems (`nsys`)** for `gso capture`, the live capture key, and profiled bench
@@ -75,6 +76,17 @@ gso never calls `sudo`. Everything was verified without root. In that mode:
 
 ## Install
 
+As a command on your PATH (live, capture, analyze, compare, report, doctor, dcgm):
+
+```bash
+uv tool install git+https://github.com/KangHongJun/gpu-sched-observatory
+gso --help
+uv tool upgrade gso           # later, to update
+```
+
+From a clone, which you need for the benchmark workloads and for development (the examples
+below use this form, `uv run gso ...`; with the tool install, drop `uv run`):
+
 ```bash
 git clone https://github.com/KangHongJun/gpu-sched-observatory
 cd gpu-sched-observatory
@@ -84,6 +96,36 @@ uv run gso --help
 ```
 
 For development: `uv sync --group dev && uv run pytest -q`.
+
+### Setting up another server
+
+1. Install uv without root, if the server has none:
+   `curl -LsSf https://astral.sh/uv/install.sh | sh`
+2. Install gso: `uv tool install git+https://github.com/KangHongJun/gpu-sched-observatory`
+3. Start DCGM in a container (needs docker with the NVIDIA runtime, no sudo):
+
+   ```bash
+   gso dcgm start --gpus all       # or only some host GPUs: --gpus 2, --gpus 0,2
+   gso doctor                      # DCGM: available, dcgmi command: docker exec gso-dcgm dcgmi
+   gso live --gpu 0
+   ```
+
+   `gso dcgm start` creates the container `gso-dcgm` from
+   `nvcr.io/nvidia/cloud-native/dcgm:4.8.0-ubuntu24.04` (`--image` to change it) and waits
+   until the host engine answers. Run again, it restarts a stopped container (its GPU list
+   is kept; `docker rm gso-dcgm` first to change it). `gso dcgm stop` stops it and
+   `gso dcgm status` shows its state. `--gpus` has no default, so you choose which GPUs it
+   may see.
+
+Which `dcgmi` the commands use, first match wins: `--dcgmi-cmd`, the `GSO_DCGMI_CMD`
+environment variable (for a DCGM somewhere else, e.g. `export GSO_DCGMI_CMD="docker exec
+my-dcgm dcgmi"`), the `gso-dcgm` container while it runs, else `dcgmi` on PATH.
+`gso doctor` prints the one it used.
+
+The server needs no clone and no build: gso needs only the NVIDIA driver, `nvidia-ml-py` and
+`textual`. For a server without internet, build a wheel here with `uv build` and install it
+there with `uv tool install ./dist/gso-*.whl`; its two dependencies must then come from a
+local package index or wheel directory (`--find-links`).
 
 ## Usage
 
@@ -95,7 +137,7 @@ default GPU, so you never touch a GPU by accident on a shared machine. `doctor` 
 
 ```bash
 uv run gso doctor
-uv run gso doctor --dcgmi-cmd "docker exec gso-dcgm dcgmi"
+uv run gso doctor --dcgmi-cmd "docker exec my-dcgm dcgmi"   # a DCGM gso does not find itself
 ```
 
 Lists the GPUs with driver, MIG state and DCGM id, and reports whether DCGM, nsys, root and
