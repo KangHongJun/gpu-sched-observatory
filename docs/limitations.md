@@ -190,8 +190,8 @@ Other workloads, other sampling rates and root captures were not measured.
 
 ## Platform
 
-- Verified only on Linux x86_64 with RTX A5000 GPUs. Other GPUs, MIG, vGPU, and Jetson
-  are untested; the CUPTI context-switch event is documented as unsupported on MIG, vGPU
+- Verified only on Linux x86_64 with RTX A5000 GPUs. Other GPUs, MIG and vGPU
+  are untested (Jetson Orin: see the README); the CUPTI context-switch event is documented as unsupported on MIG, vGPU
   and QNX.
 - Nsight Compute's PM-sampling context-switch trace is documented as unsupported with
   multiple MPS clients. gso does not use it, and this constraint is not generalised to
