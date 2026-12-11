@@ -588,3 +588,50 @@ def test_resolve_gpu_none_found():
 def test_resolve_gpu_explicit_kept():
     assert resolve_gpu(2, _caps_with([0, 1, 2])) == 2
     assert resolve_gpu(7, _caps_with([0])) == 7
+
+
+def test_doctor_tegra_agx(tmp_path):
+    from tests.tegra_fixtures import make_agx
+
+    root = make_agx(tmp_path)
+    caps = det(nvml=_RaisingNvml(), root=str(root))
+    out = cli.format_doctor(caps, power_mode="MODE_50W")
+    expected = [
+        "platform: tegra (NVIDIA Jetson AGX Orin Developer Kit, L4T R36.4.3)",
+        f"gpu load: {root}/sys/devices/platform/17000000.gpu/load",
+        "gpu clock: 306 / 816 MHz (hardware max 1300 MHz)",
+        (
+            "power rails: VDD_GPU_SOC, VDD_CPU_CV, VIN_SYS_5V0, VDDQ_VDD2_1V8AO "
+            "(gpu: VDD_GPU_SOC, board: none)"
+        ),
+        "power mode: MODE_50W",
+        "memory bandwidth (EMC): not available without root",
+    ]
+    lines = out.splitlines()
+    for e in expected:
+        assert e in lines
+    assert "DCGM:" not in out and "MPS active:" not in out
+    assert "dcgmi command" not in out
+    assert "nsys:" in out and "root:" in out
+
+
+def test_doctor_tegra_unknowns(tmp_path):
+    caps = det(nvml=_RaisingNvml(), root=str(make_nano(tmp_path)))
+    out = cli.format_doctor(caps)
+    assert "power mode: N/A" in out
+    assert "gpu clock: " in out and "MHz (hardware max" in out
+
+
+def test_doctor_server_unchanged():
+    out = cli.format_doctor(det(nvml=FakeNvml()), dcgmi=("dcgmi", "default"))
+    assert out == (
+        "GPUs\n"
+        "  idx name                        driver        MIG  DCGM id\n"
+        "  0   NVIDIA RTX A5000            535.00.00     off  N/A\n"
+        "DCGM: unavailable - dcgmi not found in PATH; "
+        "install DCGM or pass --dcgmi-cmd.\n"
+        "  dcgmi command: dcgmi (default)\n"
+        "nsys: N/A\n"
+        "root: no (captures mask other users' PIDs)\n"
+        "MPS active: no"
+    )
