@@ -332,19 +332,16 @@ def _run_container(args) -> int:
                 return EXIT_IO_ERROR
         cancel = threading.Event()
         with tempfile.TemporaryDirectory(prefix="gso-capture-") as tmp:
-            try:
-                summary, timeline = cs.capture_container(
-                    c,
-                    args.duration,
-                    out if out is not None else Path(tmp),
-                    caps,
-                    args.gpu,
-                    cancel,
-                    keep_files=out is not None,
-                )
-            except KeyboardInterrupt:
-                cancel.set()
-                raise
+            # Ctrl+C: capture_container's own BaseException path stops the session.
+            summary, timeline = cs.capture_container(
+                c,
+                args.duration,
+                out if out is not None else Path(tmp),
+                caps,
+                args.gpu,
+                cancel,
+                keep_files=out is not None,
+            )
     except (KeyboardInterrupt, CaptureCancelled):
         print("gso: interrupted", file=err)
         return EXIT_INTERRUPTED

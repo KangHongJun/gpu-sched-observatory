@@ -483,3 +483,43 @@ def test_doctor_lists_containers_and_skips():
     assert "nsys containers: docker unavailable (no docker)" in cli.format_doctor(
         caps, containers="no docker"
     )
+
+
+def _doctor_out(monkeypatch, capsys, list_wrapped, session_state):
+    from gso.trace import container_session as cs
+
+    caps = det(nvml=three_gpus(), which=any_which, run=fake_run(results=[]))
+    monkeypatch.setattr(cli, "detect", lambda **kw: caps)
+    monkeypatch.setattr(cs, "list_wrapped", list_wrapped)
+    monkeypatch.setattr(cs, "session_state", session_state)
+    assert cli.main(["doctor"]) == 0
+    return capsys.readouterr().out
+
+
+def test_doctor_main_container_lines(monkeypatch, capsys):
+    from gso.trace import container_session as cs
+
+    a = cs.WrappedContainer("ab" * 32, "ca", "aaaa", 1)
+    b = cs.WrappedContainer("cd" * 32, "cb", "bbbb", 2)
+
+    def state(c, run=None):
+        if c is b:
+            raise cs.ContainerError("nsys sessions list failed\nsecond line")
+        return "Launched"
+
+    out = _doctor_out(
+        monkeypatch, capsys, lambda *x, **k: ([a, b], [("cc", "not yours")]), state
+    )
+    assert "nsys container ca: session gso-aaaa Launched" in out
+    assert "nsys container cb: session gso-bbbb (nsys sessions list failed)" in out
+    assert "nsys container cc: skipped (not yours)" in out
+
+
+def test_doctor_main_docker_unavailable(monkeypatch, capsys):
+    from gso.trace import container_session as cs
+
+    def boom(*a, **k):
+        raise cs.DockerUnavailable("docker not found\nmore")
+
+    out = _doctor_out(monkeypatch, capsys, boom, lambda *a, **k: None)
+    assert "nsys containers: docker unavailable (docker not found)" in out
