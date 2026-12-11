@@ -144,7 +144,7 @@ hwmon 번호(`hwmon1`)와 i2c 주소(`1-0040`)는 모델마다 다를 수 있다
  GPU  42%  ███████░░░░░░░░   CLK  612 / 816 MHz (capped 816 of 1300)   TEMP 54 C (tj 56)
  POW  2.4 W (VDD_GPU_SOC)   board N/A
  RAM  3.5 / 7.4 GiB ███████░░░░░░  (shared CPU+GPU)        EMC N/A
- ┌ GPU Load (tegra) ──────────────────────┐ ┌ GPU Clock (MHz) ──────────────┐
+ ┌ GPU Load (tegra) ──────────────────────┐ ┌ GPU Clock % of max ───────────┐
  │ ▁▂▅▇█▇▅▂▁ ...                          │ │ ▁▁▃▅▆▆▅▃ ...                  │
  └────────────────────────────────────────┘ └───────────────────────────────┘
  PID    USER  NAME        GPU MEM  SM %
@@ -155,7 +155,7 @@ hwmon 번호(`hwmon1`)와 i2c 주소(`1-0040`)는 모델마다 다를 수 있다
   - 클럭 상한이 낮춰져 있으면 `CLK 612 / 624 MHz (capped 624 of 1020)`처럼 표시한다.
   - `TEMP`에는 GPU 온도와 TJ 온도를 함께 표시한다. 예: `TEMP 54 C (tj 56)`.
 - **메모리 막대:** 라벨을 "RAM"으로 하고 "(shared CPU+GPU)"를 붙인다.
-- **차트:** DCGM 차트 자리에 두 개를 그린다. "GPU Load (tegra)"는 `gpu.util`이고, "GPU Clock (MHz)"는 `gpu.clock`이다. 클럭 차트의 상단 눈금은 `gpu.clock_max`로 한다.
+- **차트:** DCGM 차트 자리에 두 개를 그린다. "GPU Load (tegra)"는 `gpu.util`이고, "GPU Clock % of max"는 `gpu.clock_pct`(현재 클럭 ÷ 하드웨어 최대 × 100)다. 기존 차트가 모두 0–100 %라서 같은 틀을 쓴다. MHz 값은 헤더에 나온다. (계획 단계에서 정함)
 - **EMC:** `N/A`로 표시하고, 이유("needs root")는 `gso doctor`에서 설명한다.
 - **CTX SW/s 열과 F4:** 동작은 그대로다. nsys가 없으면 기존 안내가 나온다.
 
