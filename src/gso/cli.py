@@ -398,6 +398,7 @@ def build_parser() -> argparse.ArgumentParser:
         cli_capture,
         cli_compare,
         cli_dcgm,
+        cli_nsys_wrap,
         cli_report,
     )
 
@@ -407,6 +408,7 @@ def build_parser() -> argparse.ArgumentParser:
     cli_compare.add_parser(sub)
     cli_report.add_parser(sub)
     cli_dcgm.add_parser(sub)
+    cli_nsys_wrap.add_parser(sub)
     return parser
 
 
@@ -492,4 +494,8 @@ def main(
         from gso import cli_dcgm
 
         return cli_dcgm.run(args)
+    if args.command == "nsys-wrap":
+        from gso import cli_nsys_wrap
+
+        return cli_nsys_wrap.run(args)
     return 0
