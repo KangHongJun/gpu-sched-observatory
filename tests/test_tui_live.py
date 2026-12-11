@@ -13,7 +13,6 @@ UUID = "GPU-test-0001"
 CHART_LABELS = [
     "GPU Active (GR)",
     "SM Active",
-    "SM Occupancy",
     "Tensor Active",
     "DRAM Active",
 ]
@@ -124,7 +123,6 @@ async def test_measured_values_and_header():
             "GPU Util (NVML)": "37%",  # DCGM unavailable in caps(): NVML line on top
             "GPU Active (GR)": "90%",
             "SM Active": "78%",
-            "SM Occupancy": "42%",
             "Tensor Active": "32%",
             "DRAM Active": "67%",
         }
@@ -402,10 +400,11 @@ async def test_history_chart_has_one_panel_per_dcgm_metric():
         assert chart_values(app) == {
             "GPU Active (GR)": "90%",
             "SM Active": "78%",
-            "SM Occupancy": "42%",
             "Tensor Active": "32%",
             "DRAM Active": "67%",
         }
+        # collected (the buffer holds 42 %) but not charted
+        assert "SM Occupancy" not in text(app, "history")
 
 
 async def test_memory_bar_uses_total_from_nvml():
