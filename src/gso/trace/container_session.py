@@ -40,6 +40,12 @@ RM_TIMEOUT_S = 10
 DOCKER_TIMEOUT_S = 10
 _NSYS = f"{NSYS_MOUNT}/bin/nsys"
 _CANCEL_POLL_S = 0.2
+# every "the session may still be recording" text starts with this (the TUI looks for it)
+STILL_RECORDING = "nsys session may still be recording in"
+
+
+def still_recording(name: str) -> str:
+    return f"{STILL_RECORDING} {name}"
 
 
 class ContainerError(Exception):
@@ -48,6 +54,20 @@ class ContainerError(Exception):
 
 class DockerUnavailable(ContainerError):
     """docker를 실행할 수 없거나 데몬이 응답하지 않는다."""
+
+
+class StillRecording(ContainerError):
+    """nsys stop이 실패했거나 끝났는지 모른다: 세션이 계속 기록 중일 수 있다.
+
+    ``interrupted``는 이 일이 취소(Ctrl+C, cancel) 도중에 생겼는지."""
+
+    def __init__(self, name: str, detail: str, interrupted: bool = False):
+        super().__init__(f"{still_recording(name)}: {detail}")
+        self.interrupted = interrupted
+
+
+def _is_interrupt(exc: BaseException) -> bool:
+    return isinstance(exc, (KeyboardInterrupt, CaptureCancelled))
 
 
 @dataclass(frozen=True)
@@ -186,6 +206,12 @@ def resolve(containers: Iterable[WrappedContainer], name: str) -> WrappedContain
     by_id = [c for c in cs if name and c.id.startswith(name)]
     if len(by_id) == 1:
         return by_id[0]
+    if len(by_id) > 1:
+        names = ", ".join(c.name for c in by_id)
+        raise ContainerError(
+            f"id prefix {name!r} matches several containers ({names}); "
+            "use the docker name"
+        )
     raise ContainerError(f"no gso-wrapped container of yours matches {name!r}")
 
 
@@ -220,6 +246,26 @@ def stop(c: WrappedContainer, run=None) -> None:
     )
 
 
+def _remove_remote(c: WrappedContainer, run, rep: str) -> None:
+    with contextlib.suppress(ContainerError):
+        _checked(run, _exec_argv(c, "rm", "-f", rep), RM_TIMEOUT_S, "rm capture file")
+
+
+def _stop_unconfirmed_start(
+    c: WrappedContainer, run, rep: str, exc: BaseException, what: str
+) -> None:
+    """``nsys start``가 끝났는지 모를 때: 세션을 끄고 파일을 지운다. 끄지 못하면
+    ``StillRecording``(원인은 ``exc``)."""
+    try:
+        stop(c, run)
+    except ContainerError as e:
+        raise StillRecording(
+            c.name, f"{what} and nsys stop failed: {e}", _is_interrupt(exc)
+        ) from exc
+    finally:
+        _remove_remote(c, run, rep)
+
+
 def record(
     c: WrappedContainer,
     duration_s: int,
@@ -243,22 +289,32 @@ def record(
     remote = f"/tmp/gso-cap-{clock_ns()}"
     rep = f"{remote}.nsys-rep"
     dest = Path(host_dir) / "capture.nsys-rep"
-    _checked(
-        run,
-        _exec_argv(
-            c,
-            _NSYS,
-            "start",
-            f"--session={c.session}",
-            "--sample=none",
-            "--cpuctxsw=none",
-            "-o",
-            remote,
-            "--force-overwrite=true",
-        ),
-        START_TIMEOUT_S,
-        "nsys start",
+    start_argv = _exec_argv(
+        c,
+        _NSYS,
+        "start",
+        f"--session={c.session}",
+        "--sample=none",
+        "--cpuctxsw=none",
+        "-o",
+        remote,
+        "--force-overwrite=true",
     )
+    try:
+        _checked(run, start_argv, START_TIMEOUT_S, "nsys start")
+    except ContainerError as e:
+        if not isinstance(e.__cause__, subprocess.TimeoutExpired):
+            raise  # nsys start answered with an error (or docker did not run): not started
+        # the docker client was killed, but the start inside may still take effect
+        _stop_unconfirmed_start(
+            c, run, rep, e, f"nsys start timed out after {START_TIMEOUT_S}s"
+        )
+        raise ContainerError(
+            f"nsys start timed out after {START_TIMEOUT_S}s; the session was stopped"
+        ) from e
+    except BaseException as e:  # Ctrl+C killed the docker exec running nsys start
+        _stop_unconfirmed_start(c, run, rep, e, "nsys start was interrupted")
+        raise
     cancelled = False
     try:
         try:
@@ -270,17 +326,19 @@ def record(
                 if cancel.wait(min(_CANCEL_POLL_S, left)):
                     cancelled = True
                     break
-        except BaseException:
-            # 대기가 예외로 끝나도 세션은 끈다. 원래 예외를 가리지 않는다.
-            with contextlib.suppress(ContainerError):
+        except BaseException as exc:
+            # 대기가 예외로 끝나도 세션은 끈다. 끄지 못하면 그렇다고 알린다.
+            try:
                 stop(c, run)
+            except ContainerError as e:
+                raise StillRecording(c.name, str(e), _is_interrupt(exc)) from exc
             raise
         try:
             stop(c, run)
         except ContainerError as e:
-            raise ContainerError(
-                f"nsys session may still be recording in {c.name}: {e}"
-            ) from e
+            raise StillRecording(c.name, str(e), cancelled) from e
+        except KeyboardInterrupt as e:  # the docker exec running nsys stop was killed
+            raise StillRecording(c.name, "nsys stop was interrupted", True) from e
         if not cancelled:
             try:
                 _checked(
@@ -294,13 +352,7 @@ def record(
                     dest.unlink()
                 raise
     finally:
-        with contextlib.suppress(ContainerError):
-            _checked(
-                run,
-                _exec_argv(c, "rm", "-f", rep),
-                RM_TIMEOUT_S,
-                "rm capture file",
-            )
+        _remove_remote(c, run, rep)
     if cancelled:
         raise CaptureCancelled("capture cancelled")
     return dest

@@ -473,3 +473,57 @@ def test_stop_prints_stopped(cfake, capsys):
     assert run(["--container", "c1", "--stop"]) == 0
     assert cfake["capture"] == [] and [c.name for c in cfake["stop"]] == ["c1"]
     assert "gso: stopped nsys session gso-aaaa in c1" in capsys.readouterr().err
+
+
+# ---- Ctrl+C during gso capture --container ----
+
+import signal
+
+
+def test_container_sigint_sets_cancel_and_is_restored(cfake, monkeypatch, capsys):
+    before = signal.getsignal(signal.SIGINT)
+    seen = {}
+
+    def cap(c, duration_s, out_dir, caps_, gpu, cancel, run=None, keep_files=False):
+        handler = signal.getsignal(signal.SIGINT)
+        seen["installed"] = handler is not before and callable(handler)
+        handler(signal.SIGINT, None)  # first Ctrl+C: ask record to cancel
+        seen["cancel"] = cancel.is_set()
+        raise CaptureCancelled("capture cancelled")
+
+    monkeypatch.setattr(cs, "capture_container", cap)
+    assert run(["--container", "c1"]) == 130
+    assert seen == {"installed": True, "cancel": True}
+    assert signal.getsignal(signal.SIGINT) is before
+    assert "gso: interrupted" in capsys.readouterr().err
+
+
+def test_container_second_sigint_raises_keyboard_interrupt(cfake, monkeypatch):
+    before = signal.getsignal(signal.SIGINT)
+
+    def cap(c, duration_s, out_dir, caps_, gpu, cancel, run=None, keep_files=False):
+        handler = signal.getsignal(signal.SIGINT)
+        handler(signal.SIGINT, None)
+        handler(signal.SIGINT, None)  # second Ctrl+C aborts as today
+
+    monkeypatch.setattr(cs, "capture_container", cap)
+    assert run(["--container", "c1"]) == 130
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_container_sigint_restored_after_success(cfake):
+    before = signal.getsignal(signal.SIGINT)
+    assert run(["--container", "c1"]) == 0
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+@pytest.mark.parametrize("interrupted,code", [(True, 130), (False, 5)])
+def test_container_still_recording_is_printed(
+    cfake, monkeypatch, capsys, interrupted, code
+):
+    def cap(*a, **k):
+        raise cs.StillRecording("c1", "nsys stop failed", interrupted=interrupted)
+
+    monkeypatch.setattr(cs, "capture_container", cap)
+    assert run(["--container", "c1"]) == code
+    assert "nsys session may still be recording in c1" in capsys.readouterr().err

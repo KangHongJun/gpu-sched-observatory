@@ -6,6 +6,7 @@ import argparse
 import contextlib
 import json
 import os
+import signal
 import sqlite3
 import sys
 import tempfile
@@ -309,6 +310,29 @@ def format_breakdown_lines(b: dict | None, name_width: int = 90) -> list[str]:
     return lines
 
 
+@contextlib.contextmanager
+def _sigint_sets(cancel: threading.Event):
+    """While capturing, the first Ctrl+C sets ``cancel`` so nsys start/stop finish and the
+    session is stopped; a second Ctrl+C raises KeyboardInterrupt. Main thread only."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def on_sigint(signum, frame):
+        if cancel.is_set():
+            raise KeyboardInterrupt
+        cancel.set()
+        print(
+            "gso: stopping the nsys session… (Ctrl+C again to abort)", file=sys.stderr
+        )
+
+    prev = signal.signal(signal.SIGINT, on_sigint)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, prev if prev is not None else signal.SIG_DFL)
+
+
 def _run_container(args) -> int:
     err = sys.stderr
     cs = container_session
@@ -331,8 +355,11 @@ def _run_container(args) -> int:
                 print(f"gso: cannot create {out}: {e}", file=err)
                 return EXIT_IO_ERROR
         cancel = threading.Event()
-        with tempfile.TemporaryDirectory(prefix="gso-capture-") as tmp:
-            # Ctrl+C: capture_container's own BaseException path stops the session.
+        with (
+            tempfile.TemporaryDirectory(prefix="gso-capture-") as tmp,
+            _sigint_sets(cancel),
+        ):
+            # Ctrl+C sets cancel; record stops the session and removes its file.
             summary, timeline = cs.capture_container(
                 c,
                 args.duration,
@@ -345,6 +372,12 @@ def _run_container(args) -> int:
     except (KeyboardInterrupt, CaptureCancelled):
         print("gso: interrupted", file=err)
         return EXIT_INTERRUPTED
+    except cs.StillRecording as e:
+        if e.interrupted:
+            print(f"gso: interrupted; {e}", file=err)
+            return EXIT_INTERRUPTED
+        print(f"gso: container capture failed: {e}", file=err)
+        return EXIT_FAILED
     except (cs.DockerUnavailable, CaptureUnavailable) as e:
         print(f"gso: {e}", file=err)
         return EXIT_UNAVAILABLE

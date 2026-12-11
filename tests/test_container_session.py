@@ -459,3 +459,143 @@ def test_capture_container_keep_files(tmp_path, fake_record):
         "capture.nsys-rep",
         "capture.sqlite",
     }
+
+
+# ---- final review fixes: interrupted/timed-out start and stop ----
+
+START = f"docker exec {ID_A} {NSYS} start"
+STOP = f"docker exec {ID_A} {NSYS} stop"
+STOP_ARGV = ["docker", "exec", ID_A, NSYS, "stop", "--session=gso-infer"]
+RM_ARGV = ["docker", "exec", ID_A, "rm", "-f", "/tmp/gso-cap-1.nsys-rep"]
+
+
+def test_still_recording_constant_and_text():
+    assert cs.STILL_RECORDING == "nsys session may still be recording in"
+    assert cs.still_recording("infer") == "nsys session may still be recording in infer"
+
+
+def test_record_interrupt_during_start_stops_and_removes(tmp_path):
+    f = record_fake("Launched", **{START: KeyboardInterrupt()})
+    with pytest.raises(KeyboardInterrupt):
+        cs.record(c(), 5, tmp_path, threading.Event(), run=f, clock_ns=lambda: 1)
+    assert STOP_ARGV in f.calls
+    assert f.calls[-1] == RM_ARGV
+
+
+def test_record_interrupt_during_start_with_failed_stop_says_still_recording(
+    tmp_path,
+):
+    f = record_fake(
+        "Launched",
+        **{START: KeyboardInterrupt(), STOP: done([], "", "boom", 1)},
+    )
+    with pytest.raises(cs.StillRecording, match="may still be recording in infer") as e:
+        cs.record(c(), 5, tmp_path, threading.Event(), run=f, clock_ns=lambda: 1)
+    assert e.value.interrupted is True
+    assert isinstance(e.value.__cause__, KeyboardInterrupt)
+    assert f.calls[-1] == RM_ARGV
+
+
+def test_record_interrupt_during_stop_says_still_recording(tmp_path):
+    clock = Clock()
+    f = record_fake("Launched", **{STOP: KeyboardInterrupt()})
+    with pytest.raises(cs.StillRecording, match="may still be recording in infer") as e:
+        cs.record(
+            c(),
+            5,
+            tmp_path,
+            make_cancel_for_wait(clock),
+            run=f,
+            clock_ns=lambda: 1,
+            monotonic=clock,
+        )
+    assert e.value.interrupted is True
+    assert isinstance(e.value.__cause__, KeyboardInterrupt)
+    assert not any(a[1] == "cp" for a in f.calls)
+    assert f.calls[-1] == RM_ARGV
+
+
+def test_record_interrupt_during_wait_with_failed_stop_says_still_recording(
+    tmp_path,
+):
+    f = record_fake("Launched", **{STOP: done([], "", "boom", 1)})
+
+    class Boom(threading.Event):
+        def wait(self, timeout=None):
+            raise KeyboardInterrupt
+
+    with pytest.raises(cs.StillRecording, match="may still be recording in infer") as e:
+        cs.record(c(), 5, tmp_path, Boom(), run=f, clock_ns=lambda: 1)
+    assert e.value.interrupted is True
+    assert isinstance(e.value.__cause__, KeyboardInterrupt)
+    assert f.calls[-1] == RM_ARGV
+
+
+def test_record_cancel_with_failed_stop_says_still_recording(tmp_path):
+    f = record_fake("Launched", **{STOP: done([], "", "boom", 1)})
+    ev = threading.Event()
+    ev.set()
+    with pytest.raises(cs.StillRecording, match="may still be recording in infer") as e:
+        cs.record(c(), 5, tmp_path, ev, run=f, clock_ns=lambda: 1)
+    assert e.value.interrupted is True
+    assert f.calls[-1] == RM_ARGV
+
+
+def test_record_stop_failure_after_full_wait_is_not_interrupted(tmp_path):
+    clock = Clock()
+    f = record_fake("Launched", **{STOP: done([], "", "boom", 1)})
+    with pytest.raises(cs.StillRecording) as e:
+        cs.record(
+            c(),
+            5,
+            tmp_path,
+            make_cancel_for_wait(clock),
+            run=f,
+            clock_ns=lambda: 1,
+            monotonic=clock,
+        )
+    assert e.value.interrupted is False
+
+
+def test_record_start_timeout_stops_and_says_so(tmp_path):
+    f = record_fake(
+        "Launched", **{START: subprocess.TimeoutExpired(["nsys", "start"], 30)}
+    )
+    with pytest.raises(cs.ContainerError) as e:
+        cs.record(c(), 5, tmp_path, threading.Event(), run=f, clock_ns=lambda: 1)
+    msg = str(e.value)
+    assert "nsys start timed out after 30s" in msg and "stopped" in msg
+    assert cs.STILL_RECORDING not in msg
+    assert STOP_ARGV in f.calls
+    assert f.calls[-1] == RM_ARGV
+
+
+def test_record_start_timeout_with_failed_stop_says_still_recording(tmp_path):
+    f = record_fake(
+        "Launched",
+        **{
+            START: subprocess.TimeoutExpired(["nsys", "start"], 30),
+            STOP: done([], "", "boom", 1),
+        },
+    )
+    with pytest.raises(cs.StillRecording, match="may still be recording in infer") as e:
+        cs.record(c(), 5, tmp_path, threading.Event(), run=f, clock_ns=lambda: 1)
+    assert "timed out" in str(e.value)
+    assert e.value.interrupted is False
+    assert f.calls[-1] == RM_ARGV
+
+
+@pytest.mark.parametrize("state", [None, "Stopped"])
+def test_record_refuses_missing_or_not_launched_session(tmp_path, state):
+    f = record_fake(state)
+    with pytest.raises(cs.ContainerError):
+        cs.record(c(), 5, tmp_path, threading.Event(), run=f)
+    assert not any("start" in a for a in f.calls)
+
+
+def test_resolve_ambiguous_id_prefix_says_ambiguous():
+    a = c(label="x", name="one", id="ab" + "0" * 62)
+    b = c(label="y", name="two", id="ab" + "1" * 62)
+    with pytest.raises(cs.ContainerError, match="several containers") as e:
+        cs.resolve([a, b], "ab")
+    assert "one" in str(e.value) and "two" in str(e.value)

@@ -564,14 +564,19 @@ async def test_quit_during_container_capture_waits_and_reports(monkeypatch):
         await open_confirm(app, pilot)
         await pilot.press("enter")
         assert await until(pilot, blocked.started.is_set)
-        t0 = time.monotonic()
-        await app.action_quit()
-        waited = time.monotonic() - t0
-        assert app._cancel.is_set()
-        assert 0.3 <= waited < 5
-        assert app._exit_renderables == ["nsys session may still be recording in infer"]
-        blocked.release.set()  # let the worker end before unmount
-        await pilot.pause(0.2)
+        try:
+            t0 = time.monotonic()
+            await app.action_quit()
+            waited = time.monotonic() - t0
+            assert app._cancel.is_set()
+            assert 0.3 <= waited < 5
+            assert app._exit_renderables == [
+                "nsys session may still be recording in infer"
+            ]
+            assert "stopping nsys session in infer…" in text(app, "status")
+        finally:
+            blocked.release.set()  # let the worker end before unmount
+            await pilot.pause(0.2)
 
 
 class StopFailsOnCancel:
@@ -644,3 +649,9 @@ def test_run_job_turns_container_error_into_text():
 
     out = run_job(boom, 5, None, None, 1, threading.Event())
     assert out.report is None and out.error == "nsys stop failed (exit 1):"
+
+
+def test_tui_uses_the_container_session_still_recording_text():
+    from gso.trace import container_session
+
+    assert app_mod.STILL_RECORDING is container_session.STILL_RECORDING

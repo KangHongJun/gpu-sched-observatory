@@ -23,10 +23,12 @@ from gso.buffer import RingBuffer
 from gso.capability import Capabilities
 from gso.record import Record
 from gso.trace.container_session import (
+    STILL_RECORDING,
     ContainerError,
     WrappedContainer,
     containers_on_gpu,
     list_wrapped,
+    still_recording,
 )
 from gso.tui.capture_job import (
     CaptureOutcome,
@@ -92,7 +94,6 @@ EXIT_WAIT_S = 15
 # quit during a container capture: nsys stop + docker cp can take long; wait this much at
 # most, then exit and say the session may still be recording
 CONTAINER_EXIT_WAIT_S = 40
-STILL_RECORDING = "nsys session may still be recording"
 CAPTURING = "캡처 중"  # DCGM charts stay visible but are marked while nsys runs (RESULTS, Task 8)
 
 
@@ -358,7 +359,7 @@ class GsoApp(App):
                 done = await asyncio.to_thread(self._done.wait, CONTAINER_EXIT_WAIT_S)
                 if not done:
                     self._gave_up = True
-                    self.exit(message=f"{STILL_RECORDING} in {c.name}")
+                    self.exit(message=still_recording(c.name))
                     return
                 err = self._job_outcome.error if self._job_outcome else None
                 if (
@@ -617,7 +618,9 @@ class GsoApp(App):
 
     def _status_text(self, cst, now: int) -> str:
         parts: list[str] = []
-        if self._quitting:
+        if self._quitting and self._job_container is not None:
+            parts.append(f"stopping nsys session in {self._job_container.name}…")
+        elif self._quitting:
             parts.append("waiting for capture to finish…")
         elif self._capture_running:
             elapsed = int(time.monotonic() - self._capture_started)
