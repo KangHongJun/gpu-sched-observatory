@@ -456,3 +456,30 @@ def test_gpu_info_carries_total_memory_without_changing_equality():
     assert all(g.power_limit_w == 230 for g in caps.gpus)
     g = caps.gpus[0]
     assert g == GpuInfo(g.index, g.uuid, g.name, g.driver, g.mig_enabled)
+
+
+def test_format_doctor_without_containers_unchanged():
+    caps = det(nvml=three_gpus(), which=any_which, run=fake_run(results=[]))
+    assert "nsys container" not in cli.format_doctor(caps)
+
+
+def test_doctor_lists_containers_and_skips():
+    from gso.trace.container_session import WrappedContainer
+
+    caps = det(nvml=three_gpus(), which=any_which, run=fake_run(results=[]))
+    c = WrappedContainer("ab" * 32, "c1", "aaaa", 1)
+    out = cli.format_doctor(
+        caps, containers=([(c, "recording")], [("other", "not yours")])
+    )
+    assert "nsys container c1: session gso-aaaa recording" in out
+    assert "nsys container other: skipped (not yours)" in out
+    out = cli.format_doctor(caps, containers=([(c, None)], []))
+    assert "nsys container c1: session gso-aaaa missing" in out
+    out = cli.format_doctor(caps, containers=([(c, "(boom)")], []))
+    assert "session gso-aaaa (boom)" in out
+    assert "nsys containers: none labelled gso.nsys" in cli.format_doctor(
+        caps, containers=([], [])
+    )
+    assert "nsys containers: docker unavailable (no docker)" in cli.format_doctor(
+        caps, containers="no docker"
+    )

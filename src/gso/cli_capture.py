@@ -9,12 +9,15 @@ import os
 import sqlite3
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 from gso.capability import detect
+from gso.trace import container_session
 from gso.trace.nsys_capture import (
     MAX_DURATION_S,
     MIN_DURATION_S,
+    CaptureCancelled,
     CaptureError,
     CaptureUnavailable,
     capture,
@@ -27,6 +30,7 @@ EXIT_IO_ERROR = 3
 EXIT_UNAVAILABLE = 4
 EXIT_FAILED = 5
 EXIT_INTERRUPTED = 130
+CONTAINER_DEFAULT_DURATION_S = 5
 
 _EPILOG = (
     f"Runs ONE on-demand capture of {MIN_DURATION_S}-{MAX_DURATION_S} s. Without a command after '--' it is a GLOBAL capture:\n"
@@ -39,6 +43,9 @@ _EPILOG = (
     "Never uses sudo; without root, other users' processes appear masked (summary: masked true).\n"
     "Writes DIR/summary.json, DIR/timeline.txt, DIR/capture.sqlite (and capture.nsys-rep with\n"
     "--keep-rep).\n"
+    "--container NAME records a container started under 'gso nsys-wrap' (kernels only, no\n"
+    "context-switch data); --gpu and --out are then optional and --duration defaults to 5.\n"
+    "With --out it also keeps capture.nsys-rep and capture.sqlite. --stop ends that session.\n"
     "exit codes:\n"
     "  0 done   2 usage error   3 I/O error writing the report   4 nsys not available\n"
     "  5 capture failed   130 interrupted"
@@ -61,25 +68,36 @@ def add_parser(sub) -> None:
     p = sub.add_parser(
         "capture",
         help="run one on-demand nsys capture and write a summary and a text timeline",
-        usage="gso capture --gpu N --out DIR [--duration D] [--end-target] [--keep-rep] [-- CMD ...]",
+        usage="gso capture --gpu N --out DIR [--duration D] [--end-target] [--keep-rep] [-- CMD ...]\n       gso capture --container NAME [--gpu N] [--out DIR] [--duration D] [--stop]",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=_EPILOG,
     )
     p.add_argument(
-        "--gpu", type=int, required=True, help="GPU index the report is about"
+        "--gpu",
+        type=int,
+        help="GPU index the report is about (required without --container)",
     )
     p.add_argument(
         "--duration",
         type=_duration,
-        default=MAX_DURATION_S,
+        default=None,
         help=f"capture length in seconds, {MIN_DURATION_S}..{MAX_DURATION_S} "
-        f"(default {MAX_DURATION_S})",
+        f"(default {MAX_DURATION_S}, with --container {CONTAINER_DEFAULT_DURATION_S})",
     )
     p.add_argument(
         "--out",
         metavar="DIR",
-        required=True,
-        help="output directory (created if missing)",
+        help="output directory (created if missing; required without --container)",
+    )
+    p.add_argument(
+        "--container",
+        metavar="NAME",
+        help="record a container started under 'gso nsys-wrap' (label, docker name or id)",
+    )
+    p.add_argument(
+        "--stop",
+        action="store_true",
+        help="with --container: stop its nsys session instead of capturing",
     )
     p.add_argument(
         "--end-target",
@@ -96,12 +114,32 @@ def add_parser(sub) -> None:
 def validate(parser: argparse.ArgumentParser, args, target: list[str] | None) -> None:
     """All checks happen before nsys runs; the output directory is created only right before
     ``capture()`` (see ``run_capture``)."""
+    if args.stop and args.container is None:
+        parser.error("--stop needs --container")
+    if args.container is not None:
+        if target is not None:
+            parser.error("--container cannot be combined with a command after '--'")
+        if args.end_target:
+            parser.error("--end-target does not apply to --container")
+        if args.keep_rep:
+            parser.error("--keep-rep does not apply to --container (--out keeps it)")
+    elif args.gpu is None:
+        parser.error("the following arguments are required: --gpu")
+    elif args.out is None:
+        parser.error("the following arguments are required: --out")
     if target is not None and not target:
         parser.error("nothing follows '--': give the command to launch")
     if args.end_target and target is None:
         parser.error("--end-target needs a command after '--'")
-    if args.gpu < 0:
+    if args.gpu is not None and args.gpu < 0:
         parser.error("--gpu must be >= 0")
+    if args.duration is None:
+        args.duration = (
+            MAX_DURATION_S if args.container is None else CONTAINER_DEFAULT_DURATION_S
+        )
+    if args.out is None:
+        args.target = target
+        return
     inherited = os.environ.get("CUDA_VISIBLE_DEVICES")
     if target is not None and inherited is not None and inherited != str(args.gpu):
         parser.error(
@@ -271,7 +309,75 @@ def format_breakdown_lines(b: dict | None, name_width: int = 90) -> list[str]:
     return lines
 
 
+def _run_container(args) -> int:
+    err = sys.stderr
+    cs = container_session
+    try:
+        if args.stop:
+            c = cs.resolve(cs.list_wrapped()[0], args.container)
+            cs.stop(c)
+            print(f"gso: stopped nsys session {c.session} in {c.name}", file=err)
+            return 0
+        caps = detect()
+        if args.gpu is not None and args.gpu not in {g.index for g in caps.gpus}:
+            print(f"gso: --gpu {args.gpu} is not a GPU on this machine", file=err)
+            return EXIT_USAGE
+        c = cs.resolve(cs.list_wrapped()[0], args.container)
+        out = Path(args.out) if args.out else None
+        if out is not None:
+            try:
+                out.mkdir(parents=True, exist_ok=True)
+            except OSError as e:
+                print(f"gso: cannot create {out}: {e}", file=err)
+                return EXIT_IO_ERROR
+        cancel = threading.Event()
+        with tempfile.TemporaryDirectory(prefix="gso-capture-") as tmp:
+            try:
+                summary, timeline = cs.capture_container(
+                    c,
+                    args.duration,
+                    out if out is not None else Path(tmp),
+                    caps,
+                    args.gpu,
+                    cancel,
+                    keep_files=out is not None,
+                )
+            except KeyboardInterrupt:
+                cancel.set()
+                raise
+    except (KeyboardInterrupt, CaptureCancelled):
+        print("gso: interrupted", file=err)
+        return EXIT_INTERRUPTED
+    except (cs.DockerUnavailable, CaptureUnavailable) as e:
+        print(f"gso: {e}", file=err)
+        return EXIT_UNAVAILABLE
+    except cs.ContainerError as e:
+        print(f"gso: container capture failed: {e}", file=err)
+        return EXIT_FAILED
+    except (CaptureError, ValueError, sqlite3.Error) as e:
+        print(f"gso: could not read the capture: {e}", file=err)
+        return EXIT_FAILED
+    for line in format_summary_lines(summary):
+        print(f"gso: {line}", file=err)
+    if out is not None:
+        try:
+            write_atomic(
+                out / "summary.json",
+                json.dumps(summary, indent=2, ensure_ascii=False, allow_nan=False)
+                + "\n",
+            )
+            write_atomic(out / "timeline.txt", timeline)
+        except OSError as e:
+            print(f"gso: I/O error writing the report: {e}", file=err)
+            return EXIT_IO_ERROR
+        names = ("summary.json", "timeline.txt", "capture.nsys-rep", "capture.sqlite")
+        print("gso: wrote " + ", ".join(str(out / n) for n in names), file=err)
+    return 0
+
+
 def run_capture(args) -> int:
+    if args.container is not None:
+        return _run_container(args)
     err = sys.stderr
     target = args.target
     try:

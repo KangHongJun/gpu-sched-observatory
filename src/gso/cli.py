@@ -26,7 +26,13 @@ _FIELD_NAMES = {
 }
 
 
-def format_doctor(caps: Capabilities, dcgmi: tuple[str, str] | None = None) -> str:
+def format_doctor(
+    caps: Capabilities,
+    dcgmi: tuple[str, str] | None = None,
+    containers: tuple[list, list] | str | None = None,
+) -> str:
+    """``containers``: None = not checked; str = the docker error; else
+    ``([(container, state text or None), ...], [(docker name, skip reason), ...])``."""
     lines = ["GPUs"]
     if caps.nvml_error:
         lines.append(f"  (none: {caps.nvml_error})")
@@ -61,6 +67,18 @@ def format_doctor(caps: Capabilities, dcgmi: tuple[str, str] | None = None) -> s
     root = "yes" if caps.is_root else "no (captures mask other users' PIDs)"
     lines.append(f"root: {root}")
     lines.append(f"MPS active: {'yes' if caps.mps_active else 'no'}")
+    if isinstance(containers, str):
+        lines.append(f"nsys containers: docker unavailable ({containers})")
+    elif containers is not None:
+        mine, skipped = containers
+        if not mine and not skipped:
+            lines.append("nsys containers: none labelled gso.nsys")
+        for c, state in mine:
+            lines.append(
+                f"nsys container {c.name}: session {c.session} {state or 'missing'}"
+            )
+        for name, why in skipped:
+            lines.append(f"nsys container {name}: skipped ({why})")
     return "\n".join(lines)
 
 
@@ -447,6 +465,25 @@ def _validate_live(parser: argparse.ArgumentParser, args) -> None:
             parser.error(f"directory is not writable: {target.parent}")
 
 
+def _doctor_containers() -> tuple[list, list] | str:
+    """Wrapped containers with their nsys session state; a str is the docker error.
+    A failing ``session_state`` shows the error's first line in parentheses."""
+    from gso.trace import container_session as cs
+
+    try:
+        mine, skipped = cs.list_wrapped()
+    except cs.DockerUnavailable as e:
+        return str(e).splitlines()[0] if str(e) else "docker unavailable"
+    rows = []
+    for c in mine:
+        try:
+            state = cs.session_state(c)
+        except cs.ContainerError as e:
+            state = f"({str(e).splitlines()[0] if str(e) else 'error'})"
+        rows.append((c, state))
+    return rows, skipped
+
+
 def main(
     argv: list[str] | None = None, *, sleep=time.sleep, clock=time.monotonic
 ) -> int:
@@ -489,7 +526,13 @@ def main(
     if args.command == "doctor":
         dcgmi_cmd, source = resolve_dcgmi_cmd(args.dcgmi_cmd)
         caps = detect(dcgmi_cmd=dcgmi_cmd, dcgm_gpu_index=args.dcgm_gpu_index)
-        print(format_doctor(caps, dcgmi=(shlex.join(dcgmi_cmd), source)))
+        print(
+            format_doctor(
+                caps,
+                dcgmi=(shlex.join(dcgmi_cmd), source),
+                containers=_doctor_containers(),
+            )
+        )
     if args.command == "dcgm":
         from gso import cli_dcgm
 

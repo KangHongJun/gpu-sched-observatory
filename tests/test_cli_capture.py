@@ -339,3 +339,137 @@ def test_format_summary_lines_container():
     assert not any(ln.startswith("context pid") for ln in lines)
     assert any(ln.startswith("kernels:") for ln in lines)
     assert any("kernel time by category" in ln for ln in lines)
+
+
+# ---- gso capture --container -------------------------------------------------
+
+from gso.trace import container_session as cs
+from gso.trace.nsys_capture import CaptureCancelled
+
+CID = "0123456789abcdef" * 4
+
+
+def wc(name="c1", label="aaaa"):
+    return cs.WrappedContainer(CID, name, label, 4242)
+
+
+def container_summary():
+    from gso.trace.report import build_summary
+
+    fix = FIX / "nsys_launched_min.sqlite"
+    return build_summary(fix, gpu=1, mode="container", masked=False), "TIMELINE\n"
+
+
+@pytest.fixture
+def cfake(monkeypatch):
+    calls = {"capture": [], "stop": []}
+    monkeypatch.setattr(cli_capture, "detect", lambda **kw: caps())
+    monkeypatch.setattr(cs, "list_wrapped", lambda *a, **k: ([wc()], []))
+
+    def cap(c, duration_s, out_dir, caps_, gpu, cancel, run=None, keep_files=False):
+        calls["capture"].append((c, duration_s, Path(out_dir), gpu, keep_files))
+        if keep_files:
+            (Path(out_dir) / "capture.nsys-rep").write_bytes(b"r")
+            (Path(out_dir) / "capture.sqlite").write_bytes(b"s")
+        return container_summary()
+
+    monkeypatch.setattr(cs, "capture_container", cap)
+    monkeypatch.setattr(cs, "stop", lambda c, run=None: calls["stop"].append(c))
+    return calls
+
+
+def test_container_without_gpu_and_out_is_allowed(cfake, capsys):
+    assert run(["--container", "c1"]) == 0
+    (c, dur, _out, gpu, keep) = cfake["capture"][0]
+    assert (c.name, dur, gpu, keep) == ("c1", 5, None, False)
+    assert "mode container" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv", [["--out", "{o}"], ["--gpu", "1"]])
+def test_gpu_and_out_still_required_without_container(argv, tmp_path, fake, capsys):
+    with pytest.raises(SystemExit) as e:
+        run([a.format(o=tmp_path) for a in argv])
+    assert e.value.code == 2
+    err = capsys.readouterr().err
+    assert ("--gpu" if "--out" in argv else "--out") in err
+
+
+@pytest.mark.parametrize("argv", [["--", "true"], ["--end-target"]])
+def test_container_with_command_is_usage_error(argv, cfake):
+    with pytest.raises(SystemExit) as e:
+        run(["--container", "c1", *argv])
+    assert e.value.code == 2 and cfake["capture"] == []
+
+
+def test_stop_needs_container(fake):
+    with pytest.raises(SystemExit) as e:
+        run(["--gpu", "1", "--out", "x", "--stop"])
+    assert e.value.code == 2
+
+
+def test_container_capture_prints_summary(cfake, capsys):
+    assert run(["--container", "c1", "--duration", "6"]) == 0
+    assert cfake["capture"][0][1] == 6
+    err = capsys.readouterr().err
+    assert "context switch rate: N/A (container capture: kernels only)" in err
+
+
+def test_container_capture_docker_missing_exit_unavailable(monkeypatch, capsys):
+    monkeypatch.setattr(cli_capture, "detect", lambda **kw: caps())
+
+    def boom(*a, **k):
+        raise cs.DockerUnavailable("docker not found")
+
+    monkeypatch.setattr(cs, "list_wrapped", boom)
+    assert run(["--container", "c1"]) == 4
+    assert "docker not found" in capsys.readouterr().err
+
+
+def test_container_errors_map_to_exit_codes(cfake, monkeypatch):
+    def raiser(exc):
+        def f(*a, **k):
+            raise exc
+
+        return f
+
+    for exc, code in [
+        (CaptureUnavailable("no nsys"), 4),
+        (cs.ContainerError("export failed"), 5),
+        (ValueError("bad file"), 5),
+        (CaptureCancelled("cancelled"), 130),
+        (KeyboardInterrupt(), 130),
+    ]:
+        monkeypatch.setattr(cs, "capture_container", raiser(exc))
+        assert run(["--container", "c1"]) == code
+
+
+def test_container_unknown_name_is_failed(cfake, capsys):
+    assert run(["--container", "nope"]) == 5
+    assert cfake["capture"] == []
+
+
+def test_container_gpu_not_on_machine_is_usage(cfake, capsys):
+    assert run(["--container", "c1", "--gpu", "7"]) == 2
+    assert "--gpu 7 is not a GPU on this machine" in capsys.readouterr().err
+    assert cfake["capture"] == []
+
+
+def test_container_gpu_passed_through(cfake):
+    assert run(["--container", "c1", "--gpu", "1"]) == 0
+    assert cfake["capture"][0][3] == 1
+
+
+def test_container_out_keeps_rep_and_sqlite(cfake, tmp_path):
+    out = tmp_path / "o"
+    assert run(["--container", "c1", "--out", str(out)]) == 0
+    assert cfake["capture"][0][4] is True and cfake["capture"][0][2] == out
+    for n in ("summary.json", "timeline.txt", "capture.nsys-rep", "capture.sqlite"):
+        assert (out / n).is_file()
+    assert (out / "timeline.txt").read_text() == "TIMELINE\n"
+    assert json.loads((out / "summary.json").read_text())["mode"] == "container"
+
+
+def test_stop_prints_stopped(cfake, capsys):
+    assert run(["--container", "c1", "--stop"]) == 0
+    assert cfake["capture"] == [] and [c.name for c in cfake["stop"]] == ["c1"]
+    assert "gso: stopped nsys session gso-aaaa in c1" in capsys.readouterr().err
