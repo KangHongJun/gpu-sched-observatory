@@ -93,6 +93,8 @@ def _notes(mode: str, masked: bool, lower_bound: bool, masked_only: bool) -> lis
         )
     if mode == "global":
         notes.append("전역 캡처는 외부 프로세스의 CUDA 커널 구간을 기록하지 않습니다.")
+    elif mode == "container":
+        notes.append("컨테이너 nsys 세션 캡처는 컨텍스트 전환을 기록하지 않습니다.")
     else:
         notes.append("컨텍스트 전환은 직접 실행한 프로세스 주변에서만 기록됩니다.")
     return notes

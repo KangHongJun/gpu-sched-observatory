@@ -788,3 +788,21 @@ def test_dropped_hints_ignores_zero_counts(tmp_path):
         "Number of incomplete CUPTI events dropped: 3. Incomplete events appear...",
         "Number of incomplete CUPTI events dropped: 10.",
     ]
+
+
+def test_gpu_ids_by_uuid(tmp_path):
+    p = tmp_path / "g.sqlite"
+    conn = sqlite3.connect(p)
+    conn.execute("CREATE TABLE TARGET_INFO_GPU (id INTEGER, uuid TEXT)")
+    conn.execute(
+        "INSERT INTO TARGET_INFO_GPU VALUES (0, 'GPU-00000000-0000-0000-0000-000000000002')"
+    )
+    conn.commit()
+    conn.close()
+    assert ns.gpu_ids_by_uuid(p) == {"00000000-0000-0000-0000-000000000002": 0}
+
+
+def test_gpu_ids_by_uuid_missing_table(tmp_path):
+    p = tmp_path / "g.sqlite"
+    sqlite3.connect(p).close()
+    assert ns.gpu_ids_by_uuid(p) == {}

@@ -8,11 +8,17 @@ from __future__ import annotations
 import contextlib
 import sqlite3
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from gso.capability import Capabilities
+from gso.trace.container_session import (
+    ContainerError,
+    WrappedContainer,
+    capture_container,
+)
 from gso.trace.nsys_capture import (
     CaptureCancelled,
     CaptureError,
@@ -66,6 +72,23 @@ def run_global_capture(
     return CaptureReport(summary, timeline, res.started_ns, res.duration_s)
 
 
+def container_runner(c: WrappedContainer) -> CaptureRunner:
+    """Runner that records ``c``'s nsys session; ``capture_container`` deletes the files."""
+
+    def run(
+        duration_s: int,
+        out_dir: Path,
+        caps: Capabilities,
+        gpu: int,
+        cancel: threading.Event,
+    ) -> CaptureReport:
+        started_ns = time.time_ns()
+        summary, timeline = capture_container(c, duration_s, out_dir, caps, gpu, cancel)
+        return CaptureReport(summary, timeline, started_ns, duration_s)
+
+    return run
+
+
 def _first_line(msg: str) -> str:
     return next((ln.strip() for ln in msg.splitlines() if ln.strip()), "unknown error")
 
@@ -77,7 +100,7 @@ def run_job(runner, duration_s, out_dir, caps, gpu, cancel) -> CaptureOutcome:
         return CaptureOutcome(error=str(e))
     except CaptureCancelled:
         return CaptureOutcome(error="capture cancelled")
-    except CaptureError as e:
+    except (CaptureError, ContainerError) as e:
         return CaptureOutcome(error=_first_line(str(e)))
     except (ValueError, OSError, sqlite3.Error) as e:
         return CaptureOutcome(error=f"capture report failed: {_first_line(str(e))}")

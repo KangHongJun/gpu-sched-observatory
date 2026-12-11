@@ -2,12 +2,15 @@ import asyncio
 import threading
 import time
 
-from textual.widgets import Static
+from textual.widgets import Button, Static
 
 from gso.record import Quality, Record, Scope
+from gso.trace.container_session import ContainerError, WrappedContainer
 from gso.trace.nsys_capture import CaptureCancelled, CaptureError, CaptureUnavailable
+from gso.tui import app as app_mod
 from gso.tui.app import GsoApp
 from gso.tui.capture_job import CaptureReport
+from gso.tui.timeline_view import ConfirmCaptureScreen
 from tests.test_tui_live import (
     NOW,
     add_procs,
@@ -23,8 +26,25 @@ TIMELINE = "GPU 1 | mode: global | window: 5.00 s | on-demand capture\n\n[hold] 
 
 
 def report():
-    summary = {"ctx": {"per_context": [{"pid": 1420, "restores_per_s": 123.456}]}}
+    summary = {
+        "mode": "global",
+        "ctx": {"per_context": [{"pid": 1420, "restores_per_s": 123.456}]},
+    }
     return CaptureReport(summary, TIMELINE, STARTED_NS, 5)
+
+
+INFER = WrappedContainer("c0ffee" + "0" * 58, "infer", "infer", 4242)
+K_TIMELINE = "GPU 2 | mode: container | window: 5.00 s\n\nkernels: 12 launches\n"
+
+
+def kreport():
+    summary = {
+        "mode": "container",
+        "container": "infer",
+        "gpu": 2,
+        "ctx": {"per_context": [{"pid": 1420, "restores_per_s": 77.7}]},
+    }
+    return CaptureReport(summary, K_TIMELINE, STARTED_NS, 5)
 
 
 class FakeRunner:
@@ -52,16 +72,45 @@ class FakeRunner:
         return self.rep
 
 
-def make(runner, c=None):
+class Finder:
+    def __init__(self, containers=(), note=None, block=False):
+        self.result = (list(containers), note)
+        self.block = block
+        self.calls = []
+        self.release = threading.Event()
+
+    def __call__(self, pids):
+        self.calls.append(sorted(pids))
+        if self.block:
+            self.release.wait(5)
+        return self.result
+
+
+class Factory:
+    def __init__(self, runner=None):
+        self.runner = runner or FakeRunner(rep=kreport())
+        self.calls = []
+
+    def __call__(self, c):
+        self.calls.append(c)
+        return self.runner
+
+
+_DEFAULT = object()
+
+
+def make(runner, c=None, finder=_DEFAULT, factory=None, gpu=1):
     buf = full_buffer()
     add_procs(buf)
     return GsoApp(
         buf,
         c or caps(),
-        1,
+        gpu,
         clock_ns=lambda: NOW,
         capture_runner=runner,
         capture_duration_s=5,
+        container_finder=Finder() if finder is _DEFAULT else finder,
+        container_runner_factory=factory or Factory(),
     )
 
 
@@ -73,10 +122,23 @@ async def until(pilot, cond, tries=300):
     return False
 
 
-async def start_capture(app, pilot):
+async def open_confirm(app, pilot):
     await pilot.press("f4")
+    assert await until(pilot, lambda: isinstance(app.screen, ConfirmCaptureScreen))
     await settle(pilot)
+
+
+async def start_capture(app, pilot):
+    await open_confirm(app, pilot)
     await pilot.click("#capture-ok")
+
+
+def confirm_text(app):
+    return "\n".join(str(w.content) for w in app.screen.query(Static))
+
+
+def buttons(app):
+    return [str(b.label) for b in app.screen.query(Button)]
 
 
 def row(app, pid):
@@ -118,9 +180,8 @@ async def test_confirm_text_is_honest():
     app = make(FakeRunner())
     async with app.run_test(size=(120, 35)) as pilot:
         await settle(pilot)
-        await pilot.press("f4")
-        await settle(pilot)
-        t = "\n".join(str(w.content) for w in app.screen.query(Static))
+        await open_confirm(app, pilot)
+        t = confirm_text(app)
         assert (
             "on-demand capture" in t and "5 s" in t and "GPU 1" in t and "GLOBAL" in t
         )
@@ -138,14 +199,12 @@ async def test_cancel_runs_nothing():
     app = make(r)
     async with app.run_test(size=(120, 35)) as pilot:
         await settle(pilot)
-        await pilot.press("f4")
-        await settle(pilot)
+        await open_confirm(app, pilot)
         await pilot.click("#capture-cancel")
         await pilot.pause(0.2)
         assert r.calls == []
         assert "capture running" not in text(app, "status")
-        await pilot.press("f4")
-        await settle(pilot)
+        await open_confirm(app, pilot)
         await pilot.press("escape")
         await pilot.pause(0.2)
         assert r.calls == []
@@ -333,3 +392,266 @@ def test_late_cancel_removes_capture_files(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == []
     ok = capture_job.run_global_capture(5, tmp_path, caps(), 1, threading.Event())
     assert ok.summary["gpu"] == 1 and list(tmp_path.iterdir()) == []
+
+
+# -- containers (nsys launch session) --------------------------------------
+
+
+async def test_f4_with_container_offers_container_first():
+    f = Finder([INFER])
+    app = make(FakeRunner(), finder=f, gpu=2)
+    async with app.run_test(size=(120, 35)) as pilot:
+        await settle(pilot)
+        await open_confirm(app, pilot)
+        assert f.calls == [[1420, 1421]]
+        t = confirm_text(app)
+        assert 'Capture kernels in container "infer" (GPU 2)' in t
+        flat = " ".join(t.split())
+        assert "container infer" in flat and "duration 5 s" in flat
+        assert (
+            "none while waiting; about -20 % for the first second and about -3 % "
+            "for the rest of the capture" in flat
+        )
+        assert "this container only, not other users' processes" in flat
+        assert buttons(app) == ["Capture infer", "Global capture", "Cancel"]
+        await pilot.click("#capture-cancel")
+
+
+async def test_f4_enter_runs_container_runner():
+    r, fac = FakeRunner(), Factory()
+    app = make(r, finder=Finder([INFER]), factory=fac, gpu=2)
+    async with app.run_test(size=(120, 35)) as pilot:
+        await settle(pilot)
+        await open_confirm(app, pilot)
+        await pilot.press("enter")
+        assert await until(pilot, lambda: app._capture_report is not None)
+        assert fac.calls == [INFER]
+        assert fac.runner.calls == [(5, 2)] and r.calls == []
+        await pilot.press("f3")
+        await settle(pilot)
+        t = time.strftime("%H:%M:%S", time.localtime(STARTED_NS / 1e9))
+        tl = text(app, "timeline-view")
+        assert f"kernels: infer · {t}" in tl and "kernels: 12 launches" in tl
+
+
+async def test_f4_y_runs_first_container():
+    fac = Factory()
+    other = WrappedContainer("beef" + "0" * 60, "train", "train", 4343)
+    app = make(FakeRunner(), finder=Finder([INFER, other]), factory=fac)
+    async with app.run_test(size=(120, 35)) as pilot:
+        await settle(pilot)
+        await open_confirm(app, pilot)
+        assert buttons(app) == [
+            "Capture infer",
+            "Capture train",
+            "Global capture",
+            "Cancel",
+        ]
+        await pilot.press("y")
+        assert await until(pilot, lambda: app._capture_report is not None)
+        assert fac.calls == [INFER]
+
+
+async def test_f4_global_button_runs_global_runner():
+    r, fac = FakeRunner(), Factory()
+    app = make(r, finder=Finder([INFER]), factory=fac)
+    async with app.run_test(size=(120, 35)) as pilot:
+        await settle(pilot)
+        await start_capture(app, pilot)
+        assert await until(pilot, lambda: app._capture_report is not None)
+        assert r.calls == [(5, 1)] and fac.calls == []
+
+
+async def test_f4_docker_unavailable_note_and_global():
+    r, fac = FakeRunner(), Factory()
+    app = make(r, finder=None, factory=fac)  # default finder; conftest has no docker
+    async with app.run_test(size=(120, 35)) as pilot:
+        await settle(pilot)
+        await open_confirm(app, pilot)
+        t = confirm_text(app)
+        assert "nsys containers: docker ps failed to run" in t
+        assert "GLOBAL" in t and buttons(app) == ["Capture", "Cancel"]
+        await pilot.press("y")
+        assert await until(pilot, lambda: app._capture_report is not None)
+        assert r.calls == [(5, 1)] and fac.calls == []
+
+
+async def test_f4_no_container_points_to_nsys_wrap():
+    app = make(FakeRunner(), finder=Finder())
+    async with app.run_test(size=(120, 35)) as pilot:
+        await settle(pilot)
+        await open_confirm(app, pilot)
+        t = confirm_text(app)
+        assert "no gso-wrapped container on this GPU — see gso nsys-wrap" in t
+        assert "nsys containers:" not in t
+        await pilot.click("#capture-cancel")
+
+
+async def test_f4_twice_while_finding_says_already_running():
+    f = Finder([INFER], block=True)
+    app = make(FakeRunner(), finder=f)
+    async with app.run_test(size=(120, 35)) as pilot:
+        await settle(pilot)
+        await pilot.press("f4")
+        assert await until(pilot, lambda: len(f.calls) == 1)
+        await pilot.press("f4")
+        await settle(pilot)
+        assert "capture already running" in text(app, "status")
+        f.release.set()
+        assert await until(pilot, lambda: isinstance(app.screen, ConfirmCaptureScreen))
+        await settle(pilot)
+        assert len(f.calls) == 1
+        assert sum(isinstance(s, ConfirmCaptureScreen) for s in app.screen_stack) == 1
+        await pilot.click("#capture-cancel")
+
+
+async def test_ctxsw_title_only_for_global_report():
+    r, fac = FakeRunner(), Factory()
+    app = make(r, finder=Finder([INFER]), factory=fac)
+    async with app.run_test(size=(120, 35)) as pilot:
+        await settle(pilot)
+        await open_confirm(app, pilot)
+        await pilot.press("enter")
+        assert await until(pilot, lambda: app._capture_report is not None)
+        await settle(pilot)
+        assert "CTX SW/s" not in table_title(app)
+        assert row(app, 1420)[3] == "N/A"  # no context-switch numbers from a container
+        await start_capture(app, pilot)
+        assert await until(pilot, lambda: "123.5" in text(app, "proc-table"))
+        assert "CTX SW/s (capture" in table_title(app)
+
+
+async def test_container_status_while_recording():
+    fac = Factory(FakeRunner(rep=kreport(), block=True))
+    app = make(FakeRunner(), finder=Finder([INFER]), factory=fac)
+    async with app.run_test(size=(120, 35)) as pilot:
+        await settle(pilot)
+        await open_confirm(app, pilot)
+        await pilot.press("enter")
+        assert await until(pilot, fac.runner.started.is_set)
+        await settle(pilot)
+        assert "recording kernels in infer · 0 / 5 s" in text(app, "status")
+        await pilot.press("f4")
+        await settle(pilot)
+        assert "capture already running" in text(app, "status")
+        fac.runner.release.set()
+        assert await until(pilot, lambda: not app._capture_running)
+
+
+async def test_container_error_becomes_status_text():
+    boom = ContainerError("nsys session may still be recording in infer: timeout\nx")
+    fac = Factory(FakeRunner(raises=boom))
+    app = make(FakeRunner(), finder=Finder([INFER]), factory=fac)
+    async with app.run_test(size=(120, 35)) as pilot:
+        await settle(pilot)
+        await open_confirm(app, pilot)
+        await pilot.press("enter")
+        assert await until(
+            pilot,
+            lambda: (
+                "nsys session may still be recording in infer" in text(app, "status")
+            ),
+        )
+        assert app._capture_report is None
+
+
+async def test_quit_during_container_capture_waits_and_reports(monkeypatch):
+    monkeypatch.setattr(app_mod, "CONTAINER_EXIT_WAIT_S", 0.3)  # stands in for 40 s
+    blocked = FakeRunner(rep=kreport(), block=True, ignore_cancel=True)
+    app = make(FakeRunner(), finder=Finder([INFER]), factory=Factory(blocked))
+    async with app.run_test(size=(120, 35)) as pilot:
+        await settle(pilot)
+        await open_confirm(app, pilot)
+        await pilot.press("enter")
+        assert await until(pilot, blocked.started.is_set)
+        try:
+            t0 = time.monotonic()
+            await app.action_quit()
+            waited = time.monotonic() - t0
+            assert app._cancel.is_set()
+            assert 0.3 <= waited < 5
+            assert app._exit_renderables == [
+                "nsys session may still be recording in infer"
+            ]
+            assert "stopping nsys session in infer…" in text(app, "status")
+        finally:
+            blocked.release.set()  # let the worker end before unmount
+            await pilot.pause(0.2)
+
+
+class StopFailsOnCancel:
+    """Container runner whose nsys stop fails when quit cancels it."""
+
+    MSG = "nsys session may still be recording in infer: nsys stop timed out after 120s"
+
+    def __init__(self):
+        self.started = threading.Event()
+
+    def __call__(self, duration_s, out_dir, caps_, gpu, cancel):
+        self.started.set()
+        cancel.wait(5)
+        raise ContainerError(self.MSG + "\nmore detail")
+
+
+async def test_quit_reports_failed_stop_of_container_capture():
+    r = StopFailsOnCancel()
+    app = make(FakeRunner(), finder=Finder([INFER]), factory=Factory(r))
+    async with app.run_test(size=(120, 35)) as pilot:
+        await settle(pilot)
+        await open_confirm(app, pilot)
+        await pilot.press("enter")
+        assert await until(pilot, r.started.is_set)
+        t0 = time.monotonic()
+        await app.action_quit()
+        assert time.monotonic() - t0 < 5
+        assert app._exit_renderables == [StopFailsOnCancel.MSG]
+
+
+async def test_quit_after_failed_stop_still_reports_it():
+    fac = Factory(FakeRunner(raises=ContainerError(StopFailsOnCancel.MSG)))
+    app = make(FakeRunner(), finder=Finder([INFER]), factory=fac)
+    async with app.run_test(size=(120, 35)) as pilot:
+        await settle(pilot)
+        await open_confirm(app, pilot)
+        await pilot.press("enter")
+        assert await until(pilot, lambda: app._capture_error is not None)
+        await app.action_quit()
+        assert app._exit_renderables == [StopFailsOnCancel.MSG]
+
+
+def test_container_exit_wait_is_40_s():
+    assert app_mod.CONTAINER_EXIT_WAIT_S == 40
+
+
+def test_container_runner_reports_and_passes_args(tmp_path, monkeypatch):
+    from gso.tui import capture_job
+
+    seen = []
+
+    def fake(c, duration_s, out_dir, caps_, gpu, cancel, **kw):
+        seen.append((c, duration_s, out_dir, gpu, cancel, kw))
+        return {"mode": "container", "container": c.name, "gpu": gpu}, "tl"
+
+    monkeypatch.setattr(capture_job, "capture_container", fake)
+    ev = threading.Event()
+    rep = capture_job.container_runner(INFER)(5, tmp_path, caps(), 2, ev)
+    assert seen == [(INFER, 5, tmp_path, 2, ev, {})]  # keep_files stays False
+    assert seen[0][4] is ev
+    assert rep.summary["container"] == "infer" and rep.timeline == "tl"
+    assert rep.duration_s == 5 and rep.started_ns > 0
+
+
+def test_run_job_turns_container_error_into_text():
+    from gso.tui.capture_job import run_job
+
+    def boom(*a):
+        raise ContainerError("nsys stop failed (exit 1):\ndetail")
+
+    out = run_job(boom, 5, None, None, 1, threading.Event())
+    assert out.report is None and out.error == "nsys stop failed (exit 1):"
+
+
+def test_tui_uses_the_container_session_still_recording_text():
+    from gso.trace import container_session
+
+    assert app_mod.STILL_RECORDING is container_session.STILL_RECORDING

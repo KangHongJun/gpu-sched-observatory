@@ -456,3 +456,70 @@ def test_gpu_info_carries_total_memory_without_changing_equality():
     assert all(g.power_limit_w == 230 for g in caps.gpus)
     g = caps.gpus[0]
     assert g == GpuInfo(g.index, g.uuid, g.name, g.driver, g.mig_enabled)
+
+
+def test_format_doctor_without_containers_unchanged():
+    caps = det(nvml=three_gpus(), which=any_which, run=fake_run(results=[]))
+    assert "nsys container" not in cli.format_doctor(caps)
+
+
+def test_doctor_lists_containers_and_skips():
+    from gso.trace.container_session import WrappedContainer
+
+    caps = det(nvml=three_gpus(), which=any_which, run=fake_run(results=[]))
+    c = WrappedContainer("ab" * 32, "c1", "aaaa", 1)
+    out = cli.format_doctor(
+        caps, containers=([(c, "recording")], [("other", "not yours")])
+    )
+    assert "nsys container c1: session gso-aaaa recording" in out
+    assert "nsys container other: skipped (not yours)" in out
+    out = cli.format_doctor(caps, containers=([(c, None)], []))
+    assert "nsys container c1: session gso-aaaa missing" in out
+    out = cli.format_doctor(caps, containers=([(c, "(boom)")], []))
+    assert "session gso-aaaa (boom)" in out
+    assert "nsys containers: none labelled gso.nsys" in cli.format_doctor(
+        caps, containers=([], [])
+    )
+    assert "nsys containers: docker unavailable (no docker)" in cli.format_doctor(
+        caps, containers="no docker"
+    )
+
+
+def _doctor_out(monkeypatch, capsys, list_wrapped, session_state):
+    from gso.trace import container_session as cs
+
+    caps = det(nvml=three_gpus(), which=any_which, run=fake_run(results=[]))
+    monkeypatch.setattr(cli, "detect", lambda **kw: caps)
+    monkeypatch.setattr(cs, "list_wrapped", list_wrapped)
+    monkeypatch.setattr(cs, "session_state", session_state)
+    assert cli.main(["doctor"]) == 0
+    return capsys.readouterr().out
+
+
+def test_doctor_main_container_lines(monkeypatch, capsys):
+    from gso.trace import container_session as cs
+
+    a = cs.WrappedContainer("ab" * 32, "ca", "aaaa", 1)
+    b = cs.WrappedContainer("cd" * 32, "cb", "bbbb", 2)
+
+    def state(c, run=None):
+        if c is b:
+            raise cs.ContainerError("nsys sessions list failed\nsecond line")
+        return "Launched"
+
+    out = _doctor_out(
+        monkeypatch, capsys, lambda *x, **k: ([a, b], [("cc", "not yours")]), state
+    )
+    assert "nsys container ca: session gso-aaaa Launched" in out
+    assert "nsys container cb: session gso-bbbb (nsys sessions list failed)" in out
+    assert "nsys container cc: skipped (not yours)" in out
+
+
+def test_doctor_main_docker_unavailable(monkeypatch, capsys):
+    from gso.trace import container_session as cs
+
+    def boom(*a, **k):
+        raise cs.DockerUnavailable("docker not found\nmore")
+
+    out = _doctor_out(monkeypatch, capsys, boom, lambda *a, **k: None)
+    assert "nsys containers: docker unavailable (docker not found)" in out

@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import ClassVar
 
@@ -21,13 +22,28 @@ from gso.bench import report as bench_report
 from gso.buffer import RingBuffer
 from gso.capability import Capabilities
 from gso.record import Record
+from gso.trace.container_session import (
+    STILL_RECORDING,
+    ContainerError,
+    WrappedContainer,
+    containers_on_gpu,
+    list_wrapped,
+    still_recording,
+)
 from gso.tui.capture_job import (
+    CaptureOutcome,
     CaptureReport,
     CaptureRunner,
+    container_runner,
     run_global_capture,
     run_job,
 )
-from gso.tui.timeline_view import ConfirmCaptureScreen, capture_label, timeline_text
+from gso.tui.timeline_view import (
+    Choice,
+    ConfirmCaptureScreen,
+    capture_label,
+    timeline_text,
+)
 from gso.tui.widgets import (
     NA,
     fmt_pct,
@@ -75,7 +91,27 @@ _LABEL_W = 18  # chart legend column: "● label" on the first row, the value un
 _TICK_W = 4  # "100┤", "   │", "  0┤"
 _AXIS_W = _LABEL_W + _TICK_W
 EXIT_WAIT_S = 15
+# quit during a container capture: nsys stop + docker cp can take long; wait this much at
+# most, then exit and say the session may still be recording
+CONTAINER_EXIT_WAIT_S = 40
 CAPTURING = "캡처 중"  # DCGM charts stay visible but are marked while nsys runs (RESULTS, Task 8)
+
+
+# (PIDs of the Processes rows) -> (gso-wrapped containers on this GPU, note or None)
+ContainerFinder = Callable[[list[int]], tuple[list[WrappedContainer], str | None]]
+
+
+def find_containers(pids: list[int]) -> tuple[list[WrappedContainer], str | None]:
+    """Default finder (runs docker; call it off the UI thread)."""
+    try:
+        mine, _skipped = list_wrapped()
+    except ContainerError as e:  # DockerUnavailable included: fall back to global
+        return [], _first_line(str(e))
+    return containers_on_gpu(mine, pids), None
+
+
+def _first_line(msg: str) -> str:
+    return next((ln.strip() for ln in msg.splitlines() if ln.strip()), "unknown error")
 
 
 def _truncate(text: str, width: int) -> str:
@@ -126,6 +162,10 @@ class GsoApp(App):
         capture_runner: CaptureRunner | None = None,
         capture_duration_s: int = 10,
         bench_dir: str | Path | None = None,
+        container_finder: ContainerFinder | None = None,
+        container_runner_factory: Callable[
+            [WrappedContainer], CaptureRunner
+        ] = container_runner,
     ) -> None:
         super().__init__()
         self._buffer = buffer
@@ -140,6 +180,15 @@ class GsoApp(App):
         self._bucket_ns = int(max(1.0, interval_s, dcgm_interval_ms / 1000) * _S)
         self._notice: tuple[str, int] | None = None
         self._runner = capture_runner or run_global_capture
+        self._container_finder = container_finder or find_containers
+        self._container_runner_factory = container_runner_factory
+        self._finding = False  # F4 container discovery is running
+        self._proc_pids: list[int] = []  # PIDs of the latest Processes rows
+        self._job_runner: CaptureRunner = self._runner
+        self._job_container: WrappedContainer | None = None
+        self._gave_up = False  # quit stopped waiting for a container capture
+        # set by the worker thread before ``_done``, so quit can read it right away
+        self._job_outcome: CaptureOutcome | None = None
         self._capture_duration_s = capture_duration_s
         self._capture_report: CaptureReport | None = None
         self._capture_running = False
@@ -188,7 +237,8 @@ class GsoApp(App):
         if self._collector is not None:
             self._collector.stop()
         self._cancel.set()  # ends a running capture through the wrapper's own cancel path
-        await asyncio.to_thread(self._done.wait, EXIT_WAIT_S)
+        if not self._gave_up:
+            await asyncio.to_thread(self._done.wait, EXIT_WAIT_S)
         if self._tmpdir is not None:
             shutil.rmtree(self._tmpdir, ignore_errors=True)
 
@@ -211,24 +261,49 @@ class GsoApp(App):
         self.query_one("#compare-view").display = self._view == "F5"
 
     def action_capture(self) -> None:
-        if self._capture_running:
+        if self._capture_running or self._finding:
             self._set_notice("capture already running")
             self.refresh_view()
         elif not isinstance(self.screen, ConfirmCaptureScreen):
-            self.push_screen(
-                ConfirmCaptureScreen(self._capture_duration_s, self._gpu_index),
-                self._confirmed,
+            self._finding = True
+            self.run_worker(
+                self._find_and_confirm(list(self._proc_pids)),
+                name="find-containers",
+                exit_on_error=False,
             )
 
-    def _confirmed(self, ok: bool | None) -> None:
-        if not ok or self._capture_running:
+    async def _find_and_confirm(self, pids: list[int]) -> None:
+        try:
+            # the default finder runs docker: keep it off the UI thread
+            containers, note = await asyncio.to_thread(self._container_finder, pids)
+        except (ContainerError, OSError, ValueError) as e:  # F4 still offers global
+            containers, note = [], _first_line(str(e))
+        finally:
+            self._finding = False
+        if self._quitting or self._capture_running:
             return
+        self.push_screen(
+            ConfirmCaptureScreen(
+                self._capture_duration_s, self._gpu_index, containers, note
+            ),
+            self._confirmed,
+        )
+
+    def _confirmed(self, choice: Choice) -> None:
+        if choice is None or self._capture_running:
+            return
+        if choice == "global":
+            self._job_runner, self._job_container = self._runner, None
+        else:
+            self._job_container = choice
+            self._job_runner = self._container_runner_factory(choice)
         if self._tmpdir is None:
             self._tmpdir = Path(tempfile.mkdtemp(prefix="gso-capture-"))
         self._capture_error = None
         self._capture_running = True
         self._capture_started = time.monotonic()
         self._cancel.clear()
+        self._job_outcome = None
         self._done.clear()
         self.run_worker(
             self._capture_job, thread=True, name="capture", exit_on_error=False
@@ -238,14 +313,15 @@ class GsoApp(App):
     def _capture_job(self):
         # worker thread: nsys, SQLite loading and metric computation all happen here
         try:
-            return run_job(
-                self._runner,
+            self._job_outcome = run_job(
+                self._job_runner,
                 self._capture_duration_s,
                 self._tmpdir,
                 self._caps,
                 self._gpu_index,
                 self._cancel,
             )
+            return self._job_outcome
         finally:
             self._done.set()
 
@@ -268,14 +344,32 @@ class GsoApp(App):
             self.refresh_view()
 
     async def action_quit(self) -> None:
+        if not self._capture_running and STILL_RECORDING in (self._capture_error or ""):
+            self.exit(message=self._capture_error)  # an earlier stop failed
+            return
         if self._capture_running:
             elapsed = time.monotonic() - self._capture_started
             self._quitting = True
             self.refresh_view()
             await asyncio.sleep(0.05)  # let the notice paint
             self._cancel.set()
-            wait = max(self._capture_duration_s - elapsed, 0) + EXIT_WAIT_S
-            await asyncio.to_thread(self._done.wait, wait)
+            c = self._job_container
+            if c is not None:
+                # nsys stop and the in-container rm run even on cancel; bound the wait
+                done = await asyncio.to_thread(self._done.wait, CONTAINER_EXIT_WAIT_S)
+                if not done:
+                    self._gave_up = True
+                    self.exit(message=still_recording(c.name))
+                    return
+                err = self._job_outcome.error if self._job_outcome else None
+                if (
+                    err and STILL_RECORDING in err
+                ):  # nsys stop failed on the cancel path
+                    self.exit(message=err)
+                    return
+            else:
+                wait = max(self._capture_duration_s - elapsed, 0) + EXIT_WAIT_S
+                await asyncio.to_thread(self._done.wait, wait)
         self.exit()
 
     # -- rendering --------------------------------------------------------
@@ -321,6 +415,7 @@ class GsoApp(App):
 
         names = dict(cst.process_names) if cst is not None else {}
         rows = process_rows(recs, names, now, self._max_age_ns)
+        self._proc_pids = [r.pid for r in rows]
         mps_state = self._mps_state(rows, cst)
         self.query_one("#header", Static).update(self._header_text(cst, mps_state, val))
         self.query_one("#timeline-view", Static).update(
@@ -328,7 +423,7 @@ class GsoApp(App):
         )
         table = self.query_one("#proc-table", Static)
         title = f"Processes on GPU {self._gpu_index}"
-        if self._capture_report is not None and mps_state != "ON":
+        if self._global_report() is not None and mps_state != "ON":
             title += f" · CTX SW/s ({capture_label(self._capture_report)})"
         table.border_title = title
         table.update(self._process_text(rows, recs, now, mps_state == "ON"))
@@ -437,10 +532,16 @@ class GsoApp(App):
             )
         return out
 
+    def _global_report(self) -> CaptureReport | None:
+        """The last report when it came from a global capture (context switches)."""
+        rep = self._capture_report
+        return rep if rep is not None and rep.summary.get("mode") == "global" else None
+
     def _ctx_rates(self) -> dict[int, float | None]:
-        if self._capture_report is None:
+        rep = self._global_report()
+        if rep is None:
             return {}
-        pcs = self._capture_report.summary.get("ctx", {}).get("per_context", [])
+        pcs = rep.summary.get("ctx", {}).get("per_context", [])
         return {
             pc["pid"]: pc["restores_per_s"] for pc in pcs if pc.get("pid") is not None
         }
@@ -517,12 +618,20 @@ class GsoApp(App):
 
     def _status_text(self, cst, now: int) -> str:
         parts: list[str] = []
-        if self._quitting:
+        if self._quitting and self._job_container is not None:
+            parts.append(f"stopping nsys session in {self._job_container.name}…")
+        elif self._quitting:
             parts.append("waiting for capture to finish…")
         elif self._capture_running:
-            parts.append(
-                f"capture running… {int(time.monotonic() - self._capture_started)} s"
-            )
+            elapsed = int(time.monotonic() - self._capture_started)
+            c = self._job_container
+            if c is not None:
+                k = min(elapsed, self._capture_duration_s)
+                parts.append(
+                    f"recording kernels in {c.name} · {k} / {self._capture_duration_s} s"
+                )
+            else:
+                parts.append(f"capture running… {elapsed} s")
         elif self._capture_error:
             parts.append(f"capture: {self._capture_error}")
         if self._notice is not None and now < self._notice[1]:
