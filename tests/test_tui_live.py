@@ -375,7 +375,11 @@ async def test_history_chart_draws_known_values_and_gaps_for_unknown():
         lines = text(app, "history").splitlines()
         assert lines[0].startswith("● GPU Util (NVML)") and lines[0][18:22] == "100┤"
         assert lines[1].startswith("  100%")
-        plot = [ln[PLOT_X:] for ln in lines]
+        # each panel ends with a dim 0 baseline: "   └───…" under the plot rows
+        axis = [i for i, ln in enumerate(lines) if ln[18:22] == "   └"]
+        assert axis and all(set(lines[i][PLOT_X:]) == {"─"} for i in axis)
+        assert lines[axis[0] - 1][18:22] == "  0┤"  # 0 sits right above the baseline
+        plot = [ln[PLOT_X:] for i, ln in enumerate(lines) if i not in axis]
         # one known sample is one line segment at the top (100 %) row; every other
         # bucket is unknown and stays blank
         cells = [

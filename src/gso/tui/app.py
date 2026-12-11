@@ -478,7 +478,10 @@ class GsoApp(App):
             panel_h = max(2, base + (1 if i < extra else 0))
             cur = latest(recs, metric, None, now_ns=now, max_age_ns=self._max_age_ns)
             value = fmt_pct(None if cur is None else cur.value)
-            grid = line_chart(self._series(recs, metric, now, cols), plot_w, panel_h)
+            # nvtop style: the plot rows, then a dim 0 baseline closing the panel
+            data_h = panel_h - 1
+            grid = line_chart(self._series(recs, metric, now, cols), plot_w, data_h)
+            grid.append("─" * plot_w)
             for r, row in enumerate(grid):
                 if not first:
                     out.append("\n")
@@ -492,7 +495,10 @@ class GsoApp(App):
                     out.append(f"{value:<{_LABEL_W - 2}}", style=style)
                 else:
                     out.append(" " * _LABEL_W)
-                tick = "100┤" if r == 0 else ("  0┤" if r == panel_h - 1 else "   │")
+                if r == data_h:
+                    out.append("   └" + row, style="dim")
+                    continue
+                tick = "100┤" if r == 0 else ("  0┤" if r == data_h - 1 else "   │")
                 out.append(tick, style="dim")
                 out.append(row, style=colour)
         return out
