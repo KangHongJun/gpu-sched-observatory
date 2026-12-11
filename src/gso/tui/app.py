@@ -48,11 +48,12 @@ from gso.tui.widgets import (
 MPS_COMM_PREFIX = "nvidia-cuda-mps"
 _S = 1_000_000_000
 HISTORY_MAX_S = 300  # the live buffer keeps about five minutes
-# history charts: (label, metric, colour), one small chart each, in this order
+# history charts: (label, metric, colour), one small chart each, in this order.
+# SM Occupancy (dcgm.sm_occupancy) is still collected and exported, but not charted: it is
+# a secondary figure that was easy to misread next to SM Active.
 _CHART_DCGM = [
     ("GPU Active (GR)", "dcgm.gr_engine_active", "green"),
     ("SM Active", "dcgm.sm_active", "cyan"),
-    ("SM Occupancy", "dcgm.sm_occupancy", "bright_blue"),
     ("Tensor Active", "dcgm.tensor_active", "magenta"),
     ("DRAM Active", "dcgm.dram_active", "yellow"),
 ]
