@@ -28,7 +28,15 @@ def caps():
     )
 
 
-def test_gpu_is_required():
+def test_gpu_needed_when_several(monkeypatch):
+    many = Capabilities(
+        gpus=[GpuInfo(i, f"GPU-{i}", "g", "1", False) for i in (0, 1)],
+        dcgm=DcgmStatus(False, "down", {}),
+        nsys_path=None,
+        is_root=False,
+        mps_active=False,
+    )
+    monkeypatch.setattr(cli, "detect", lambda **kw: many)
     with pytest.raises(SystemExit) as e:
         cli.main(["live"])
     assert e.value.code == 2
@@ -743,3 +751,20 @@ def test_build_collection_many_gpus_needs_flag(monkeypatch, capsys):
     assert e.value.code == 2
     err = capsys.readouterr().err
     assert err.startswith("gso: ") and "--gpu" in err
+
+
+def test_build_collection_no_gpu_exits_1(monkeypatch, capsys):
+    none = Capabilities(
+        gpus=[],
+        dcgm=DcgmStatus(False, "down", {}),
+        nsys_path=None,
+        is_root=False,
+        mps_active=False,
+        nvml_error="NVML init failed: x",
+    )
+    monkeypatch.setattr(cli, "detect", lambda **kw: none)
+    args = cli.build_parser().parse_args(["live"])
+    with pytest.raises(SystemExit) as e:
+        cli.build_collection(args)
+    assert e.value.code == 1
+    assert capsys.readouterr().err.startswith("gso: no GPU found")

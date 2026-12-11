@@ -372,12 +372,12 @@ def detect(
 ) -> Capabilities:
     from gso import tegra  # lazy: gso.tegra imports GpuInfo from this module
 
+    environ = os.environ if environ is None else environ
+    glob = glob or (lambda p: _glob.glob(p, recursive=True))
+    is_root = is_root or (lambda: os.geteuid() == 0)
     if tegra.is_tegra(root):
         info = tegra.probe(root)
         if info is not None:
-            environ = os.environ if environ is None else environ
-            glob = glob or (lambda p: _glob.glob(p, recursive=True))
-            is_root = is_root or (lambda: os.geteuid() == 0)
             return Capabilities(
                 gpus=[tegra.gpu_info(info)],
                 dcgm=DcgmStatus(False, "not available on Jetson", {}),
@@ -390,9 +390,6 @@ def detect(
     if nvml is None:
         import pynvml as nvml  # 지연 import: 모듈 import 시 GPU를 건드리지 않는다
     cmd = list(dcgmi_cmd) if dcgmi_cmd else ["dcgmi"]
-    environ = os.environ if environ is None else environ
-    glob = glob or (lambda p: _glob.glob(p, recursive=True))
-    is_root = is_root or (lambda: os.geteuid() == 0)
     mps_listing = mps_listing or _default_mps_listing
 
     gpus, nvml_mps, nvml_error = _query_nvml(nvml)

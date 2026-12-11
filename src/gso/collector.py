@@ -197,7 +197,7 @@ class Collector:
             )
             if self._tegra:
                 self._set(power_mode=getattr(self._nvml, "power_mode", None))
-        if self._dcgm_error() is not None:
+        if not self._tegra and self._dcgm_error() is not None:
             for metric in _DCGM_FIELDS.values():
                 self._buffer.push(
                     unsupported(now, self._gpu.uuid, metric, "%", "dcgm", Scope.DEVICE)

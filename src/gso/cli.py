@@ -150,7 +150,7 @@ def build_collection(args):
     resolved = resolve_gpu(args.gpu, caps)
     if isinstance(resolved, str):
         print(f"gso: {resolved}", file=sys.stderr)
-        raise SystemExit(2)
+        raise SystemExit(1 if not caps.gpus else 2)  # no GPU is not a usage error
     args.gpu = resolved
     if caps.dcgm.warning:
         print(f"gso: warning: {caps.dcgm.warning}", file=sys.stderr)

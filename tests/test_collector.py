@@ -388,6 +388,7 @@ def test_collector_uses_tegra_provider(tmp_path, monkeypatch):
     recs = buf.snapshot()
     assert recs and {r.source for r in recs if r.metric == "gpu.util"} == {"tegra"}
     assert mps_calls == []
+    assert not [r for r in recs if r.source == "dcgm"]
     assert c.status.power_mode == "MAXN_SUPER"
     assert c.status.nvml_error is None
     assert c._dcgm is None

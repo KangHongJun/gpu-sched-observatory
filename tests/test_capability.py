@@ -26,6 +26,9 @@ def hermetic(monkeypatch, tmp_path):
     monkeypatch.setattr(capability, "_default_mps_listing", lambda: False)
 
 
+NO_ROOT = "/nonexistent-gso-test-root"  # never a Jetson, whatever the host is
+
+
 def any_which(n):
     return "/usr/bin/" + n
 
@@ -41,18 +44,20 @@ def det(**kw):
     kw.setdefault("glob", lambda _: [])
     kw.setdefault("is_root", lambda: False)
     kw.setdefault("mps_listing", no_mps)
+    kw.setdefault("root", NO_ROOT)
     return detect(**kw)
 
 
 # --- 브리프 테스트 -------------------------------------------------------
 def test_dcgmi_missing():
-    caps = detect(nvml=FakeNvml(), which=lambda _: None)
+    caps = detect(nvml=FakeNvml(), which=lambda _: None, root=NO_ROOT)
     assert caps.dcgm.available is False and "dcgmi not found" in caps.dcgm.reason
 
 
 def test_hostengine_down():
     caps = detect(
         nvml=FakeNvml(),
+        root=NO_ROOT,
         which=lambda n: "/usr/bin/" + n,
         run=fake_run(returncode=1, stdout="Unable to connect to host engine"),
     )
@@ -60,7 +65,7 @@ def test_hostengine_down():
 
 
 def test_nsys_missing_is_not_an_error():
-    assert detect(nvml=FakeNvml(), which=lambda _: None).nsys_path is None
+    assert detect(nvml=FakeNvml(), which=lambda _: None, root=NO_ROOT).nsys_path is None
 
 
 # --- DCGM ---------------------------------------------------------------
