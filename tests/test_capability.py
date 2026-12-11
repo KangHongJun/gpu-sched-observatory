@@ -451,7 +451,8 @@ def test_doctor_shows_dcgm_ids_and_warning(monkeypatch, capsys):
 
 
 def test_gpu_info_carries_total_memory_without_changing_equality():
-    caps = det(nvml=FakeNvml(mem_total=24 * 1024**3))
+    caps = det(nvml=FakeNvml(mem_total=24 * 1024**3, power_limit_mw=230000))
     assert caps.gpus and all(g.mem_total_mib == 24 * 1024 for g in caps.gpus)
+    assert all(g.power_limit_w == 230 for g in caps.gpus)
     g = caps.gpus[0]
     assert g == GpuInfo(g.index, g.uuid, g.name, g.driver, g.mig_enabled)

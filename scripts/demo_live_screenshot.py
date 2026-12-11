@@ -75,7 +75,7 @@ class _Collector:
 
 async def render(out: Path) -> None:
     caps = Capabilities(
-        gpus=[GpuInfo(0, UUID, "NVIDIA RTX A5000", "580", False, 24564.0)],
+        gpus=[GpuInfo(0, UUID, "NVIDIA RTX A5000", "580", False, 24564.0, 230.0)],
         dcgm=DcgmStatus(True, "", {}),
         nsys_path=None,
         is_root=False,

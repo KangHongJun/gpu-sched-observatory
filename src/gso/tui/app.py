@@ -39,6 +39,7 @@ from gso.tui.widgets import (
     line_chart,
     meter,
     process_rows,
+    time_axis,
 )
 
 # /proc/<pid>/comm is cut to 15 chars, so the MPS server appears as "nvidia-cuda-mps".
@@ -351,7 +352,7 @@ class GsoApp(App):
         t.append(mps_text, style=mps_style)
         sensors: list[tuple[str, str, str | None]] = [
             ("TEMP ", fmt_temp(val("gpu.temp")), None),
-            ("POW ", fmt_power(val("gpu.power")), None),
+            ("POW ", self._power_text(val("gpu.power")), None),
             ("NVDEC ", fmt_pct(val("gpu.dec_util")), level_style(val("gpu.dec_util"))),
             ("NVENC ", fmt_pct(val("gpu.enc_util")), level_style(val("gpu.enc_util"))),
         ]
@@ -382,6 +383,14 @@ class GsoApp(App):
         for text, style in meter("MEM", mem_pct, mem_text, width - 2 - half):
             t.append(text, style=style)
         return t
+
+    def _power_text(self, watts: float | None) -> str:
+        """``135 / 230 W`` with the enforced limit when NVML gave one, else ``135 W``."""
+        info = self._gpu_info()
+        limit = info.power_limit_w if info is not None else None
+        if watts is None or not limit:
+            return fmt_power(watts)
+        return f"{watts:.0f} / {limit:.0f} W"
 
     def _footer_text(self) -> Text:
         t = Text(no_wrap=True, overflow="crop")
@@ -454,7 +463,7 @@ class GsoApp(App):
     def _history_text(self, recs: list[Record], now: int) -> Text:
         """One small 0-100 % chart per metric, stacked (small multiples): the DCGM lines
         sit close together under load, so overlaid lines would hide each other. The span
-        and the capture mark go in the frame's title, "now" is the right edge."""
+        and the capture mark go in the frame's title; each baseline carries the ages."""
         hist = self.query_one("#history", Static)
         plot_w = max(10, (hist.size.width or self.size.width - 4) - _AXIS_W)
         plot_h = max(2, hist.size.height or 6)
@@ -470,7 +479,6 @@ class GsoApp(App):
         if self._capture_running:
             title += f" · DCGM {CAPTURING}"
         hist.border_title = title
-        hist.border_subtitle = "now"
 
         out = Text(no_wrap=True, overflow="crop")
         first = True
@@ -481,7 +489,7 @@ class GsoApp(App):
             # nvtop style: the plot rows, then a dim 0 baseline closing the panel
             data_h = panel_h - 1
             grid = line_chart(self._series(recs, metric, now, cols), plot_w, data_h)
-            grid.append("─" * plot_w)
+            grid.append(time_axis(plot_w, bucket_s))
             for r, row in enumerate(grid):
                 if not first:
                     out.append("\n")

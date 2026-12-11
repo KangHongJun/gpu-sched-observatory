@@ -12,6 +12,7 @@ from gso.tui.widgets import (
     line_chart,
     meter,
     process_rows,
+    time_axis,
 )
 
 NOW = 100_000_000_000
@@ -165,3 +166,18 @@ def test_line_chart_zero_is_a_baseline_and_none_a_gap():
 def test_line_chart_newest_right_aligned_and_clamped():
     assert line_chart([100.0] * 10 + [-20.0, 500.0], 2, 2) == [" ╭", "─╯"]
     assert line_chart([50.0], 3, 1) == ["  ─"]
+
+
+def test_time_axis_labels_end_on_their_age_column():
+    axis = time_axis(40, 1.0)
+    assert axis == "───────30s────────────15s────────────now"
+    assert len(axis) == 40
+    # column c shows the bucket (39 - c) s old: "15s" ends on column 24, "30s" on 9
+    assert axis[22:25] == "15s" and axis[7:10] == "30s"
+
+
+def test_time_axis_step_grows_with_the_bucket_and_drops_what_does_not_fit():
+    # 2 s buckets: 15 s would be 7.5 columns, so the step is 30 s (15 columns)
+    assert time_axis(40, 2.0) == "───────60s────────────30s────────────now"
+    assert time_axis(16, 1.0) == "─" * 13 + "now"  # 15s would touch "now"
+    assert time_axis(2, 1.0) == "──" and time_axis(0, 1.0) == ""

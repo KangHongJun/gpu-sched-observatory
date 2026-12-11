@@ -371,13 +371,15 @@ async def test_history_chart_draws_known_values_and_gaps_for_unknown():
         await settle(pilot)
         hist = app.query_one("#history", Static)
         assert str(hist.border_title).startswith("History, 0-100 % · last ")
-        assert str(hist.border_subtitle) == "now"
         lines = text(app, "history").splitlines()
         assert lines[0].startswith("● GPU Util (NVML)") and lines[0][18:22] == "100┤"
         assert lines[1].startswith("  100%")
-        # each panel ends with a dim 0 baseline: "   └───…" under the plot rows
+        # each panel ends with a dim 0 baseline under the plot rows, with the ages
         axis = [i for i, ln in enumerate(lines) if ln[18:22] == "   └"]
-        assert axis and all(set(lines[i][PLOT_X:]) == {"─"} for i in axis)
+        assert axis and all(lines[i].endswith("───now") for i in axis)
+        base = lines[axis[0]][PLOT_X:]
+        # 1 s buckets: the "15s" label ends on the column 15 cells left of "now"'s end
+        assert base[len(base) - 1 - 15 - 2 : len(base) - 15] == "15s"
         assert lines[axis[0] - 1][18:22] == "  0┤"  # 0 sits right above the baseline
         plot = [ln[PLOT_X:] for i, ln in enumerate(lines) if i not in axis]
         # one known sample is one line segment at the top (100 %) row; every other
@@ -427,3 +429,18 @@ async def test_header_fits_the_terminal_from_the_first_frame():
         lines = text(app, "header").splitlines()
         assert len(lines) == 2 and all(len(ln) <= 88 for ln in lines)
         assert lines[0].rstrip().endswith("NVENC N/A")
+
+
+async def test_power_shows_the_limit_when_known():
+    c = caps()
+    c.gpus[0].power_limit_w = 230.0
+    app = make_app(full_buffer(), c)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await settle(pilot)
+        assert "POW 178 / 230 W" in text(app, "header")
+    # without a reading there is no "N/A / 230 W": the value alone says N/A
+    app = make_app(RingBuffer(10), c)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await settle(pilot)
+        h = text(app, "header")
+        assert "POW N/A" in h and "/ 230 W" not in h

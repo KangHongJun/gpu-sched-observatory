@@ -155,6 +155,43 @@ def line_chart(values: list[float | None], width: int, height: int) -> list[str]
     return ["".join(row) for row in grid]
 
 
+_AXIS_STEPS_S = (5, 10, 15, 30, 60, 120, 300)
+_AXIS_MIN_GAP = 12  # columns between two labels, at least
+
+
+def time_axis(width: int, bucket_s: float) -> str:
+    """The baseline under a chart with ages, nvtop style: ``───30s───20s───10s──now``.
+
+    Column ``c`` of a ``width``-column chart shows the bucket ``(width - 1 - c) *
+    bucket_s`` seconds old, so "now" ends at the right edge and each label ends on the
+    column of its age, always in seconds. The step is the smallest of 5, 10, 15, 30, 60,
+    120, 300 s that keeps labels at least twelve columns apart; a label that would not fit
+    is left out.
+    """
+    if width < 1:
+        return ""
+    cells = ["─"] * width
+    if width < 3 or bucket_s <= 0:
+        return "".join(cells)
+    cells[width - 3 :] = list("now")
+    step = next(
+        (s for s in _AXIS_STEPS_S if s / bucket_s >= _AXIS_MIN_GAP), _AXIS_STEPS_S[-1]
+    )
+    free_end = width - 4  # keep one "─" before "now"
+    age = step
+    while True:
+        end = width - 1 - round(age / bucket_s)
+        label = f"{age}s"
+        start = end - len(label) + 1
+        if start < 0:
+            break
+        if end < free_end:
+            cells[start : end + 1] = list(label)
+            free_end = start - 1
+        age += step
+    return "".join(cells)
+
+
 def fmt_vram(mib: float | None) -> str:
     if mib is None:
         return NA
