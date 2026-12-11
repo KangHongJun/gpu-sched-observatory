@@ -443,3 +443,20 @@ async def test_power_shows_the_limit_when_known():
         await settle(pilot)
         h = text(app, "header")
         assert "POW N/A" in h and "/ 230 W" not in h
+
+
+async def test_nvml_chart_appears_when_dcgm_fails_at_runtime():
+    # DCGM was available at start, then the collector reports an error (e.g. -37 when
+    # another profiler holds the GPU): the NVML line comes back instead of empty charts
+    status = CollectorStatus(
+        dcgm_error="dcgmi exited with code 219: Error setting watches"
+    )
+    app = make_app(full_buffer(), caps(dcgm_ok=True), collector=_C(status))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await settle(pilot)
+        assert chart_values(app)["GPU Util (NVML)"] == "37%"
+    status.dcgm_error = None
+    app = make_app(full_buffer(), caps(dcgm_ok=True), collector=_C(status))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await settle(pilot)
+        assert "GPU Util (NVML)" not in chart_values(app)

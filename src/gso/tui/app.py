@@ -472,7 +472,10 @@ class GsoApp(App):
         cols = min(plot_w, int(HISTORY_MAX_S / bucket_s))  # one bucket per cell
         plot_w = cols
         lines = list(_CHART_DCGM)
-        if not self._caps.dcgm.available:
+        cst = self._cstatus()
+        if not self._caps.dcgm.available or (cst is not None and cst.dcgm_error):
+            # DCGM missing at start or failing now (e.g. another profiler holds the GPU):
+            # keep a measured line on screen instead of only empty DCGM charts
             lines.insert(0, _CHART_NVML)
         base, extra = divmod(plot_h, len(lines))  # spread the leftover rows
 
