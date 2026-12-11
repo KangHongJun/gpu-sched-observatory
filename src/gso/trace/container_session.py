@@ -255,14 +255,20 @@ def record(
     )
     cancelled = False
     try:
-        deadline = monotonic() + duration_s
-        while True:
-            left = deadline - monotonic()
-            if left <= 0:
-                break
-            if cancel.wait(min(_CANCEL_POLL_S, left)):
-                cancelled = True
-                break
+        try:
+            deadline = monotonic() + duration_s
+            while True:
+                left = deadline - monotonic()
+                if left <= 0:
+                    break
+                if cancel.wait(min(_CANCEL_POLL_S, left)):
+                    cancelled = True
+                    break
+        except BaseException:
+            # 대기가 예외로 끝나도 세션은 끈다. 원래 예외를 가리지 않는다.
+            with contextlib.suppress(ContainerError):
+                stop(c, run)
+            raise
         try:
             stop(c, run)
         except ContainerError as e:

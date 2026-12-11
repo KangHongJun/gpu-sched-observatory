@@ -75,6 +75,22 @@ def test_list_wrapped_keeps_only_my_containers(tmp_path):
         [(ID_A, 100), (ID_B, 200)],
     )
     mine, skipped = cs.list_wrapped(run=f, uid=1003, proc_root=tmp_path)
+    assert f.calls[0] == [
+        "docker",
+        "ps",
+        "--filter",
+        "label=gso.nsys",
+        "--format",
+        '{{.ID}}\t{{.Names}}\t{{.Label "gso.nsys"}}',
+    ]
+    assert f.calls[1] == [
+        "docker",
+        "inspect",
+        "--format",
+        "{{.Id}}\t{{.State.Pid}}",
+        ID_A[:12],
+        ID_B[:12],
+    ]
     assert mine == [cs.WrappedContainer(id=ID_A, name="infer", label="infer", pid=100)]
     assert skipped == [("other", "started by another user")]
 
@@ -274,3 +290,24 @@ def test_record_start_failure_does_not_stop(tmp_path):
     with pytest.raises(cs.ContainerError, match="cannot start"):
         cs.record(c(), 5, tmp_path, threading.Event(), run=f, clock_ns=lambda: 1)
     assert not any("stop" in a or "rm" in a for a in f.calls)
+
+
+def test_record_interrupt_during_wait_still_stops_and_removes(tmp_path):
+    f = record_fake("Launched")
+
+    class Boom(threading.Event):
+        def wait(self, timeout=None):
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        cs.record(c(), 5, tmp_path, Boom(), run=f, clock_ns=lambda: 1)
+    assert ["docker", "exec", ID_A, NSYS, "stop", "--session=gso-infer"] in f.calls
+    assert f.calls[-1] == [
+        "docker",
+        "exec",
+        ID_A,
+        "rm",
+        "-f",
+        "/tmp/gso-cap-1.nsys-rep",
+    ]
+    assert not any(a[1] == "cp" for a in f.calls)
