@@ -30,6 +30,7 @@ __all__ = [
     "ctx_intervals",
     "ctx_intervals_with_stats",
     "dropped_hints",
+    "gpu_ids_by_uuid",
     "load_ctx_events",
     "load_kernels",
     "load_kernels_with_stats",
@@ -343,6 +344,20 @@ def load_mem_ops(path: Path | str) -> list[MemOp]:
             for gpid, dev, start, end, nbytes in conn.execute(sql):
                 out.append(MemOp(pid_of(gpid), dev, start, end, "memset", nbytes))
     out.sort(key=lambda m: (m.start_ns, m.end_ns))
+    return out
+
+
+def gpu_ids_by_uuid(path: Path | str) -> dict[str, int]:
+    """``TARGET_INFO_GPU``의 uuid(소문자, 앞의 ``gpu-`` 제외) -> nsys의 GPU id. 테이블이 없으면 ``{}``."""
+    with _open(path) as conn:
+        if "TARGET_INFO_GPU" not in _tables(conn):
+            return {}
+        out: dict[str, int] = {}
+        for gid, uuid in conn.execute("SELECT id, uuid FROM TARGET_INFO_GPU"):
+            if uuid is None:
+                continue
+            u = str(uuid).lower()
+            out[u.removeprefix("gpu-")] = gid
     return out
 
 

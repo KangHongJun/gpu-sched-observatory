@@ -1,0 +1,294 @@
+"""gso로 감싼 컨테이너의 nsys 세션: 찾고, 상태를 보고, 켜서 기록한다.
+
+컨테이너는 ``nsys launch --session=gso-<label>``로 시작되어 있고 라벨 ``gso.nsys``를 가진다.
+이 모듈은 docker CLI만 부른다(sudo 없음). 호출한 사용자가 시작한 컨테이너만 다룬다.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import subprocess
+import threading
+import time
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+
+from gso.trace.nsys_capture import (
+    EXPORT_TIMEOUT_S,
+    CaptureCancelled,
+    _run_in_group,
+    _tail,
+    _validate_name,
+)
+
+LABEL = "gso.nsys"
+NSYS_MOUNT = "/opt/gso-nsys"
+SESSION_PREFIX = "gso-"
+FLUSH_INTERVAL_MS = 1000
+START_TIMEOUT_S = 30
+STOP_TIMEOUT_S = EXPORT_TIMEOUT_S
+CP_TIMEOUT_S = 120
+RM_TIMEOUT_S = 10
+DOCKER_TIMEOUT_S = 10
+_NSYS = f"{NSYS_MOUNT}/bin/nsys"
+_CANCEL_POLL_S = 0.2
+
+
+class ContainerError(Exception):
+    """컨테이너 단계 실패(docker 명령 실패, 시간 초과, 세션 상태 문제)."""
+
+
+class DockerUnavailable(ContainerError):
+    """docker를 실행할 수 없거나 데몬이 응답하지 않는다."""
+
+
+@dataclass(frozen=True)
+class WrappedContainer:
+    id: str  # 전체 id
+    name: str  # docker 이름
+    label: str  # gso.nsys 라벨 값
+    pid: int  # 컨테이너 init의 호스트 PID
+
+    @property
+    def session(self) -> str:
+        return SESSION_PREFIX + self.label
+
+
+def _docker(run, argv, timeout, what, unavailable=False):
+    try:
+        res = run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            errors="replace",
+        )
+    except subprocess.TimeoutExpired as e:
+        cls = DockerUnavailable if unavailable else ContainerError
+        raise cls(f"{what} timed out after {timeout}s") from e
+    except OSError as e:
+        cls = DockerUnavailable if unavailable else ContainerError
+        raise cls(f"{what} failed to run: {e}") from e
+    return res
+
+
+def _checked(run, argv, timeout, what, unavailable=False):
+    res = _docker(run, argv, timeout, what, unavailable)
+    if res.returncode != 0:
+        cls = DockerUnavailable if unavailable else ContainerError
+        raise cls(
+            f"{what} failed (exit {res.returncode}): {_tail(res.stdout, res.stderr)}"
+        )
+    return res
+
+
+def _real_uid(status: Path) -> int | None:
+    try:
+        for line in status.read_text().splitlines():
+            if line.startswith("Uid:"):
+                return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def list_wrapped(
+    run=None, uid: int | None = None, proc_root: Path = Path("/proc")
+) -> tuple[list[WrappedContainer], list[tuple[str, str]]]:
+    """(내 컨테이너들, [(docker 이름, 건너뛴 이유)])."""
+    run = run or _run_in_group
+    uid = os.getuid() if uid is None else uid
+    res = _checked(
+        run,
+        [
+            "docker",
+            "ps",
+            "--filter",
+            f"label={LABEL}",
+            "--format",
+            '{{.ID}}\t{{.Names}}\t{{.Label "gso.nsys"}}',
+        ],
+        DOCKER_TIMEOUT_S,
+        "docker ps",
+        unavailable=True,
+    )
+    rows = [ln.split("\t") for ln in res.stdout.splitlines() if ln.strip()]
+    rows = [r for r in rows if len(r) >= 3]
+    if not rows:
+        return [], []
+    names = {r[0]: (r[1], r[2]) for r in rows}
+    ins = _checked(
+        run,
+        ["docker", "inspect", "--format", "{{.Id}}\t{{.State.Pid}}", *names],
+        DOCKER_TIMEOUT_S,
+        "docker inspect",
+        unavailable=True,
+    )
+    mine: list[WrappedContainer] = []
+    skipped: list[tuple[str, str]] = []
+    for line in ins.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        full, pid_s = parts[0].strip(), parts[1].strip()
+        short = next((s for s in names if full.startswith(s)), None)
+        if short is None:
+            continue
+        name, label = names[short]
+        pid = int(pid_s) if pid_s.isdigit() else 0
+        owner = _real_uid(proc_root / str(pid) / "status") if pid > 0 else None
+        if owner is None:
+            skipped.append((name, "cannot read owner"))
+        elif owner != uid:
+            skipped.append((name, "started by another user"))
+        else:
+            mine.append(WrappedContainer(id=full, name=name, label=label, pid=pid))
+    return mine, skipped
+
+
+def containers_on_gpu(
+    containers: Iterable[WrappedContainer],
+    pids: Iterable[int],
+    proc_root: Path = Path("/proc"),
+) -> list[WrappedContainer]:
+    """GPU를 쓰는 pid 중 하나라도 cgroup에 컨테이너 전체 id가 보이면 그 컨테이너."""
+    cgroups = []
+    for pid in pids:
+        try:
+            cgroups.append((proc_root / str(pid) / "cgroup").read_text())
+        except OSError:
+            continue
+    return [c for c in containers if any(c.id in cg for cg in cgroups)]
+
+
+def resolve(containers: Iterable[WrappedContainer], name: str) -> WrappedContainer:
+    """라벨, docker 이름, id 접두사 순으로 하나를 고른다."""
+    cs = list(containers)
+    by_label = [c for c in cs if c.label == name]
+    if len(by_label) > 1:
+        names = ", ".join(c.name for c in by_label)
+        raise ContainerError(
+            f"label {name!r} matches several containers ({names}); use the docker name"
+        )
+    if by_label:
+        return by_label[0]
+    by_name = [c for c in cs if c.name == name]
+    if by_name:
+        return by_name[0]
+    by_id = [c for c in cs if name and c.id.startswith(name)]
+    if len(by_id) == 1:
+        return by_id[0]
+    raise ContainerError(f"no gso-wrapped container of yours matches {name!r}")
+
+
+def _exec_argv(c: WrappedContainer, *args: str) -> list[str]:
+    return ["docker", "exec", c.id, *args]
+
+
+def session_state(c: WrappedContainer, run=None) -> str | None:
+    """``nsys sessions list``에서 이 컨테이너 세션의 STATE. 없으면 None."""
+    run = run or _run_in_group
+    res = _checked(
+        run,
+        _exec_argv(c, _NSYS, "sessions", "list"),
+        DOCKER_TIMEOUT_S,
+        "nsys sessions list",
+    )
+    for line in res.stdout.splitlines():
+        f = line.split()
+        # ID TIME STATE LAUNCH NAME
+        if len(f) >= 5 and f[-1] == c.session:
+            return f[2]
+    return None
+
+
+def stop(c: WrappedContainer, run=None) -> None:
+    run = run or _run_in_group
+    _checked(
+        run,
+        _exec_argv(c, _NSYS, "stop", f"--session={c.session}"),
+        STOP_TIMEOUT_S,
+        "nsys stop",
+    )
+
+
+def record(
+    c: WrappedContainer,
+    duration_s: int,
+    host_dir: Path,
+    cancel: threading.Event,
+    run=None,
+    clock_ns=time.time_ns,
+    monotonic=time.monotonic,
+) -> Path:
+    """세션을 ``duration_s`` 동안 켜고 끈 뒤 보고서를 ``host_dir/capture.nsys-rep``로 복사한다."""
+    run = run or _run_in_group
+    _validate_name(c.label)
+    state = session_state(c, run)
+    if state is None:
+        raise ContainerError(f"no nsys session {c.session} in {c.name}")
+    if state != "Launched":
+        raise ContainerError(
+            f"nsys session {c.session} in {c.name} is already {state}; "
+            f"run: gso capture --container {c.label} --stop"
+        )
+    remote = f"/tmp/gso-cap-{clock_ns()}"
+    rep = f"{remote}.nsys-rep"
+    dest = Path(host_dir) / "capture.nsys-rep"
+    _checked(
+        run,
+        _exec_argv(
+            c,
+            _NSYS,
+            "start",
+            f"--session={c.session}",
+            "--sample=none",
+            "--cpuctxsw=none",
+            "-o",
+            remote,
+            "--force-overwrite=true",
+        ),
+        START_TIMEOUT_S,
+        "nsys start",
+    )
+    cancelled = False
+    try:
+        deadline = monotonic() + duration_s
+        while True:
+            left = deadline - monotonic()
+            if left <= 0:
+                break
+            if cancel.wait(min(_CANCEL_POLL_S, left)):
+                cancelled = True
+                break
+        try:
+            stop(c, run)
+        except ContainerError as e:
+            raise ContainerError(
+                f"nsys session may still be recording in {c.name}: {e}"
+            ) from e
+        if not cancelled:
+            try:
+                _checked(
+                    run,
+                    ["docker", "cp", f"{c.id}:{rep}", str(dest)],
+                    CP_TIMEOUT_S,
+                    "docker cp",
+                )
+            except ContainerError:
+                with contextlib.suppress(FileNotFoundError):
+                    dest.unlink()
+                raise
+    finally:
+        with contextlib.suppress(ContainerError):
+            _checked(
+                run,
+                _exec_argv(c, "rm", "-f", rep),
+                RM_TIMEOUT_S,
+                "rm capture file",
+            )
+    if cancelled:
+        raise CaptureCancelled("capture cancelled")
+    return dest
