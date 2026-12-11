@@ -174,6 +174,8 @@ uv run gso live --gpu 0 --headless --export obs.jsonl --rotate 3600   # until Ct
     in `PATH.partial`. The next run with the same path moves it to `PATH.partial.1` (the
     first free number) instead of overwriting it.
 - On an MPS GPU the CTX SW/s column reads `N/A (MPS)` (see Limitations).
+- **F4** records kernels. For a gso-wrapped container it records that container's kernels
+  (see [Why is my program slow? (containers)](#why-is-my-program-slow-containers)).
 
 ### `gso capture`
 
@@ -191,6 +193,9 @@ Writes `summary.json`, `timeline.txt` and `capture.sqlite` (and `capture.nsys-re
 0 done, 2 usage error, 3 write error, 4 nsys not available, 5 capture failed, 130
 interrupted.
 
+For a docker container use `gso capture --container NAME [--stop]` (see
+[containers](#why-is-my-program-slow-containers)).
+
 A launched capture also prints a **kernel breakdown** (`kernel_breakdown` in
 `summary.json`):
 
@@ -205,6 +210,72 @@ A launched capture also prints a **kernel breakdown** (`kernel_breakdown` in
 
 Category and precision come from kernel names only, so they are estimates. A name that no
 rule matches counts as `other` or `unknown`, not as a guess.
+
+### Why is my program slow? (containers)
+
+When a program runs in a docker container, `gso` can record the CUDA kernels of that
+container and show why the GPU is not busy: idle gaps between kernels, many tiny kernels,
+whether matrix kernels use tensor cores, and how much time goes to gemm or attention.
+
+It records with `nsys` and uses **no GPU performance counters**, so it works even when the
+DCGM profiling fields are blocked by another DCGM on the machine (for example a cluster
+dcgm-exporter).
+
+**One-time setup.** Start the container under `nsys launch`. `gso nsys-wrap` prints the
+flags; it only prints and runs nothing:
+
+```text
+$ uv run gso nsys-wrap --name infer
+# add to `docker run`:
+  -u $(id -u):$(id -g) -v /opt/nvidia/nsight-systems-cli/2026.6.1:/opt/gso-nsys:ro --label gso.nsys=infer
+# put in front of the container command:
+  /opt/gso-nsys/bin/nsys launch --session-new=gso-infer --trace=cuda --cuda-flush-interval=1000 --
+# docker compose:
+  user: "1000:1000"
+  volumes: ["/opt/nvidia/nsight-systems-cli/2026.6.1:/opt/gso-nsys:ro"]
+  labels: {gso.nsys: "infer"}
+  entrypoint: ["/opt/gso-nsys/bin/nsys", "launch", "--session-new=gso-infer", "--trace=cuda", "--cuda-flush-interval=1000", "--"]
+# note: nsys from the host needs a container glibc at least as new as the host's
+#       (checked on Ubuntu 24.04 images). Then press F4 in `gso live`.
+```
+
+For example:
+
+```bash
+docker run --gpus all --name infer \
+  -u $(id -u):$(id -g) -v /opt/nvidia/nsight-systems-cli/2026.6.1:/opt/gso-nsys:ro --label gso.nsys=infer \
+  my-image \
+  /opt/gso-nsys/bin/nsys launch --session-new=gso-infer --trace=cuda --cuda-flush-interval=1000 -- \
+  python serve.py
+```
+
+The container must run as **your own uid** (the `-u` line). Containers of other users, or
+started as root, are skipped; `gso doctor` lists them as `skipped (...)`.
+
+**Record it.**
+
+- In `gso live`, press **F4**. Container capture is the default button; Global capture is
+  still available on the same screen.
+- From the shell: `uv run gso capture --container infer` (5 s by default; `--gpu` and
+  `--out` are optional here, and `--out` keeps `capture.nsys-rep`, `capture.sqlite`,
+  `summary.json` and `timeline.txt`).
+- `uv run gso capture --container infer --stop` ends a session left recording.
+
+A container capture records kernels only, with no context-switch data. Cost, measured on one
+workload: none while waiting, about -20 % throughput in the first second and about -3 % for
+the rest of the capture.
+
+Example result (synthetic numbers, shortened):
+
+```text
+GPU busy 12.8 %, idle in gaps 84.9 %
+kernels: 99,966
+gemm 82.7 % of kernel time, tensor core 100 %
+```
+
+**Limits.** The host `nsys` has to run inside the container (glibc; checked on Ubuntu 24.04
+images). Kubernetes pods are not supported. The CUPTI warning "buffers ... might be
+missing" is shown as it is.
 
 ### `gso analyze`
 
