@@ -142,7 +142,6 @@ async def test_tegra_narrow_header_keeps_sensors(tmp_path):
     async with app.run_test(size=(120, 40)) as pilot:
         await settle(pilot)
         line1 = header_plain(app)[0]
-        print(line1)
         for want in (
             "power mode MODE_50W",
             "CLK 612 / 816 MHz (capped 816 of 1300)",
@@ -155,7 +154,6 @@ async def test_tegra_narrow_header_keeps_sensors(tmp_path):
     async with app.run_test(size=(80, 40)) as pilot:
         await settle(pilot)
         line1 = header_plain(app)[0]
-        print(line1)
         for want in ("CLK 612 / 816 MHz", "TEMP", "POW"):
             assert want in line1
         assert len(line1) <= 80

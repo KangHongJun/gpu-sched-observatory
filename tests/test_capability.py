@@ -635,3 +635,16 @@ def test_doctor_server_unchanged():
         "root: no (captures mask other users' PIDs)\n"
         "MPS active: no"
     )
+
+
+def test_detect_tegra_without_gpu_adds_reason(tmp_path):
+    p = tmp_path / "proc/device-tree/compatible"
+    p.parent.mkdir(parents=True)
+    p.write_text("nvidia,p3767-0005\0nvidia,tegra234\0")
+    caps = det(
+        nvml=FakeNvml(errors={"nvmlInit": RuntimeError("no driver")}),
+        root=str(tmp_path),
+    )
+    assert caps.platform == "nvml"
+    assert "NVML init failed" in caps.nvml_error
+    assert "no Tegra GPU found" in caps.nvml_error

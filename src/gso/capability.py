@@ -375,9 +375,12 @@ def detect(
     environ = os.environ if environ is None else environ
     glob = glob or (lambda p: _glob.glob(p, recursive=True))
     is_root = is_root or (lambda: os.geteuid() == 0)
+    tegra_note = ""
     if tegra.is_tegra(root):
         info = tegra.probe(root)
-        if info is not None:
+        if info is None:
+            tegra_note = "no Tegra GPU found under /sys/class/devfreq"
+        else:
             return Capabilities(
                 gpus=[tegra.gpu_info(info)],
                 dcgm=DcgmStatus(False, "not available on Jetson", {}),
@@ -393,6 +396,8 @@ def detect(
     mps_listing = mps_listing or _default_mps_listing
 
     gpus, nvml_mps, nvml_error = _query_nvml(nvml)
+    if tegra_note and not gpus:
+        nvml_error = f"{nvml_error}; {tegra_note}" if nvml_error else tegra_note
     try:
         listing_mps = bool(mps_listing())
     except Exception:  # noqa: BLE001

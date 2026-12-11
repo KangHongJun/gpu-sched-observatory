@@ -95,12 +95,17 @@ def _hw_max_mhz(devfreq_dir: str) -> float | None:
 
 
 def _load_path(root: str, name: str) -> str:
-    primary = os.path.join(root, "sys/devices/platform", name, "load")
-    if os.path.exists(primary):
-        return primary
-    pattern = os.path.join(glob.escape(root), "sys/devices/platform/**", name, "load")
-    found = sorted(glob.glob(pattern, recursive=True))
-    return found[0] if found else primary
+    # 고정 후보만 확인한다. 재귀 glob은 sysfs 심볼릭 링크 루프에서 끝나지 않을 수 있다.
+    plat = os.path.join(root, "sys/devices/platform")
+    candidates = [
+        os.path.join(plat, name, "load"),
+        os.path.join(plat, "bus@0", name, "load"),
+        os.path.join(plat, "gpu.0", "load"),
+    ]
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+    return candidates[0]
 
 
 def _rails(root: str) -> tuple[Rail, ...]:
@@ -181,7 +186,7 @@ def gpu_info(info: TegraInfo) -> GpuInfo:
 def query_power_mode(
     run: Callable = subprocess.run, which: Callable = shutil.which
 ) -> str | None:
-    """``nvpmodel -q``의 첫 줄에서 모드 이름을 뽑는다. 실패는 모두 None(샘플링을 막지 않는다)."""
+    """``nvpmodel -q``의 'NV Power Mode:' 줄에서 모드 이름을 뽑는다. 실패는 모두 None(샘플링을 막지 않는다)."""
     exe = which("nvpmodel") or NVPMODEL_FALLBACK
     try:
         proc = run(
@@ -194,8 +199,7 @@ def query_power_mode(
         return None
     if proc.returncode != 0:
         return None
-    first = (proc.stdout or "").splitlines()
-    if not first:
-        return None
-    mode = first[0].split(":", 1)[-1].strip()
-    return mode or None
+    for line in (proc.stdout or "").splitlines():
+        if line.startswith("NV Power Mode:"):
+            return line.split(":", 1)[1].strip() or None
+    return None

@@ -180,9 +180,9 @@ uv run gso live --gpu 0 --headless --export obs.jsonl --rotate 3600   # until Ct
 
 ### Jetson Orin
 
-gso runs on Jetson Orin without root. It was tested on an Orin Nano Super (L4T R36.4.7)
-and an AGX Orin (L4T R36.4.3), both with JetPack 6.2. Orin NX should work but was not
-tested. Thor (JetPack 7), Xavier and older boards, and JetPack 5 are not supported.
+gso runs on Jetson Orin without root. The sysfs layouts it reads were checked on an Orin
+Nano Super (L4T R36.4.7) and an AGX Orin (L4T R36.4.3); run `scripts/jetson_check.sh` to
+verify on your board. Orin NX should work but was not checked. Thor (JetPack 7), Xavier and older boards, and JetPack 5 are not supported.
 
 ```bash
 pip install -e .          # with the system python3 (3.10), or: uv sync
@@ -203,14 +203,15 @@ GPU load and clock are charted ("GPU Load", "GPU Clock % of max").
 
 Not available on Jetson, and shown as `N/A`:
 
-- Memory bandwidth (EMC): it needs root.
+- Memory bandwidth (EMC) is not measured: it needs root. `gso doctor` says so.
 - Per-process GPU utilization and GPU memory: the driver does not expose them without
   root. The process table lists the processes that have the GPU device open.
 - F4 kernel recording: it needs `nsys`, which JetPack does not install by default.
 - DCGM and MPS metrics: they do not exist on Jetson and are not probed.
 
-The power shown is one INA3221 rail, never a sum: the rail whose name contains `GPU` as
-`POW`, and `VDD_IN` as board power where the board has it. If a board uses other rail
+The power shown is one INA3221 rail, never a sum: the header `POW` is the rail whose name
+contains `GPU`, shown with its label. Board power (`board.power`, the `VDD_IN` rail, Nano
+and NX only) is in the headless export, not on the screen. If a board uses other rail
 names, power is `N/A` and `gso doctor` lists the rails it found.
 
 To check a board end to end (read-only, no sudo):
@@ -462,8 +463,8 @@ this reason. It is not an always-on collector.
 - All measurements came from **one shared multi-GPU machine**, without root, with
   MPS off except where a benchmark condition turned it on for its own user-scoped daemon.
 
-- Jetson (`gso live`, `gso doctor`, headless export only): Orin Nano Super (L4T R36.4.7)
-  and AGX Orin (L4T R36.4.3), JetPack 6.2, Python 3.10, no root.
+- Jetson: sysfs layouts checked on an Orin Nano Super (L4T R36.4.7) and an AGX Orin
+  (L4T R36.4.3); run `scripts/jetson_check.sh` to verify on your board.
 
 Other GPUs, drivers, nsys versions, MIG, vGPU, and Jetson boards not listed above were not
 tested.
