@@ -574,6 +574,46 @@ async def test_quit_during_container_capture_waits_and_reports(monkeypatch):
         await pilot.pause(0.2)
 
 
+class StopFailsOnCancel:
+    """Container runner whose nsys stop fails when quit cancels it."""
+
+    MSG = "nsys session may still be recording in infer: nsys stop timed out after 120s"
+
+    def __init__(self):
+        self.started = threading.Event()
+
+    def __call__(self, duration_s, out_dir, caps_, gpu, cancel):
+        self.started.set()
+        cancel.wait(5)
+        raise ContainerError(self.MSG + "\nmore detail")
+
+
+async def test_quit_reports_failed_stop_of_container_capture():
+    r = StopFailsOnCancel()
+    app = make(FakeRunner(), finder=Finder([INFER]), factory=Factory(r))
+    async with app.run_test(size=(120, 35)) as pilot:
+        await settle(pilot)
+        await open_confirm(app, pilot)
+        await pilot.press("enter")
+        assert await until(pilot, r.started.is_set)
+        t0 = time.monotonic()
+        await app.action_quit()
+        assert time.monotonic() - t0 < 5
+        assert app._exit_renderables == [StopFailsOnCancel.MSG]
+
+
+async def test_quit_after_failed_stop_still_reports_it():
+    fac = Factory(FakeRunner(raises=ContainerError(StopFailsOnCancel.MSG)))
+    app = make(FakeRunner(), finder=Finder([INFER]), factory=fac)
+    async with app.run_test(size=(120, 35)) as pilot:
+        await settle(pilot)
+        await open_confirm(app, pilot)
+        await pilot.press("enter")
+        assert await until(pilot, lambda: app._capture_error is not None)
+        await app.action_quit()
+        assert app._exit_renderables == [StopFailsOnCancel.MSG]
+
+
 def test_container_exit_wait_is_40_s():
     assert app_mod.CONTAINER_EXIT_WAIT_S == 40
 
@@ -584,12 +624,14 @@ def test_container_runner_reports_and_passes_args(tmp_path, monkeypatch):
     seen = []
 
     def fake(c, duration_s, out_dir, caps_, gpu, cancel, **kw):
-        seen.append((c, duration_s, out_dir, gpu, kw))
+        seen.append((c, duration_s, out_dir, gpu, cancel, kw))
         return {"mode": "container", "container": c.name, "gpu": gpu}, "tl"
 
     monkeypatch.setattr(capture_job, "capture_container", fake)
-    rep = capture_job.container_runner(INFER)(5, tmp_path, caps(), 2, threading.Event())
-    assert seen == [(INFER, 5, tmp_path, 2, {})]  # keep_files stays False
+    ev = threading.Event()
+    rep = capture_job.container_runner(INFER)(5, tmp_path, caps(), 2, ev)
+    assert seen == [(INFER, 5, tmp_path, 2, ev, {})]  # keep_files stays False
+    assert seen[0][4] is ev
     assert rep.summary["container"] == "infer" and rep.timeline == "tl"
     assert rep.duration_s == 5 and rep.started_ns > 0
 

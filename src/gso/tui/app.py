@@ -29,6 +29,7 @@ from gso.trace.container_session import (
     list_wrapped,
 )
 from gso.tui.capture_job import (
+    CaptureOutcome,
     CaptureReport,
     CaptureRunner,
     container_runner,
@@ -91,6 +92,7 @@ EXIT_WAIT_S = 15
 # quit during a container capture: nsys stop + docker cp can take long; wait this much at
 # most, then exit and say the session may still be recording
 CONTAINER_EXIT_WAIT_S = 40
+STILL_RECORDING = "nsys session may still be recording"
 CAPTURING = "캡처 중"  # DCGM charts stay visible but are marked while nsys runs (RESULTS, Task 8)
 
 
@@ -184,6 +186,8 @@ class GsoApp(App):
         self._job_runner: CaptureRunner = self._runner
         self._job_container: WrappedContainer | None = None
         self._gave_up = False  # quit stopped waiting for a container capture
+        # set by the worker thread before ``_done``, so quit can read it right away
+        self._job_outcome: CaptureOutcome | None = None
         self._capture_duration_s = capture_duration_s
         self._capture_report: CaptureReport | None = None
         self._capture_running = False
@@ -298,6 +302,7 @@ class GsoApp(App):
         self._capture_running = True
         self._capture_started = time.monotonic()
         self._cancel.clear()
+        self._job_outcome = None
         self._done.clear()
         self.run_worker(
             self._capture_job, thread=True, name="capture", exit_on_error=False
@@ -307,7 +312,7 @@ class GsoApp(App):
     def _capture_job(self):
         # worker thread: nsys, SQLite loading and metric computation all happen here
         try:
-            return run_job(
+            self._job_outcome = run_job(
                 self._job_runner,
                 self._capture_duration_s,
                 self._tmpdir,
@@ -315,6 +320,7 @@ class GsoApp(App):
                 self._gpu_index,
                 self._cancel,
             )
+            return self._job_outcome
         finally:
             self._done.set()
 
@@ -337,6 +343,9 @@ class GsoApp(App):
             self.refresh_view()
 
     async def action_quit(self) -> None:
+        if not self._capture_running and STILL_RECORDING in (self._capture_error or ""):
+            self.exit(message=self._capture_error)  # an earlier stop failed
+            return
         if self._capture_running:
             elapsed = time.monotonic() - self._capture_started
             self._quitting = True
@@ -349,9 +358,13 @@ class GsoApp(App):
                 done = await asyncio.to_thread(self._done.wait, CONTAINER_EXIT_WAIT_S)
                 if not done:
                     self._gave_up = True
-                    self.exit(
-                        message=f"nsys session may still be recording in {c.name}"
-                    )
+                    self.exit(message=f"{STILL_RECORDING} in {c.name}")
+                    return
+                err = self._job_outcome.error if self._job_outcome else None
+                if (
+                    err and STILL_RECORDING in err
+                ):  # nsys stop failed on the cancel path
+                    self.exit(message=err)
                     return
             else:
                 wait = max(self._capture_duration_s - elapsed, 0) + EXIT_WAIT_S
