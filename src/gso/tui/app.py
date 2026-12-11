@@ -30,13 +30,13 @@ from gso.tui.capture_job import (
 from gso.tui.timeline_view import ConfirmCaptureScreen, capture_label, timeline_text
 from gso.tui.widgets import (
     NA,
-    block_chart,
     fmt_pct,
     fmt_power,
     fmt_temp,
     fmt_vram,
     latest,
     level_style,
+    line_chart,
     meter,
     process_rows,
 )
@@ -478,7 +478,7 @@ class GsoApp(App):
             panel_h = max(2, base + (1 if i < extra else 0))
             cur = latest(recs, metric, None, now_ns=now, max_age_ns=self._max_age_ns)
             value = fmt_pct(None if cur is None else cur.value)
-            grid = block_chart(self._series(recs, metric, now, cols), plot_w, panel_h)
+            grid = line_chart(self._series(recs, metric, now, cols), plot_w, panel_h)
             for r, row in enumerate(grid):
                 if not first:
                     out.append("\n")

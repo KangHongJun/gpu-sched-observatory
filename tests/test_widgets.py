@@ -3,13 +3,13 @@ import pytest
 from gso.record import Quality, Record, Scope, unsupported
 from gso.tui.widgets import (
     ProcessRow,
-    block_chart,
     fmt_pct,
     fmt_power,
     fmt_temp,
     fmt_vram,
     latest,
     level_style,
+    line_chart,
     meter,
     process_rows,
 )
@@ -141,21 +141,27 @@ def test_meter_unknown_draws_no_bar_and_text_is_clipped():
     assert plain(meter("MEM", 10.0, "10.8G/24.0G", 10)) == "MEM[10.8G]"
 
 
-def test_block_chart_shape_and_blank():
-    assert block_chart([None] * 8, 4, 3) == ["    "] * 3
-    assert block_chart([50.0], 0, 3) == [] and block_chart([50.0], 3, 0) == []
+def test_line_chart_shape_and_blank():
+    assert line_chart([None] * 8, 4, 3) == ["    "] * 3
+    assert line_chart([50.0], 0, 3) == [] and line_chart([50.0], 3, 0) == []
 
 
-def test_block_chart_levels():
-    # 2 rows = 16 eighths: 100 fills both, 50 fills the bottom row, 25 half of it
-    assert block_chart([100.0, 50.0, 25.0], 3, 2) == ["█  ", "██▄"]
+def test_line_chart_steps_up_and_down():
+    # 3 rows: 0 -> bottom, 50 -> middle, 100 -> top
+    assert line_chart([0.0, 0.0, 100.0, 100.0, 50.0], 5, 3) == [
+        "  ╭─╮",
+        "  │ ╰",
+        "──╯  ",
+    ]
 
 
-def test_block_chart_zero_is_a_baseline_and_none_a_gap():
-    assert block_chart([0.0, None, 0.0], 3, 2) == ["   ", "▁ ▁"]
-    assert block_chart([float("nan")], 1, 1) == [" "]
+def test_line_chart_zero_is_a_baseline_and_none_a_gap():
+    assert line_chart([0.0, None, 0.0], 3, 2) == ["   ", "─ ─"]
+    # a gap breaks the line: the value after it starts fresh, without a connector
+    assert line_chart([0.0, None, 100.0], 3, 2) == ["  ─", "─  "]
+    assert line_chart([float("nan")], 1, 1) == [" "]
 
 
-def test_block_chart_newest_right_aligned_and_clamped():
-    assert block_chart([100.0] * 10 + [-20.0, 500.0], 2, 1) == ["▁█"]
-    assert block_chart([50.0], 3, 1) == ["  ▄"]
+def test_line_chart_newest_right_aligned_and_clamped():
+    assert line_chart([100.0] * 10 + [-20.0, 500.0], 2, 2) == [" ╭", "─╯"]
+    assert line_chart([50.0], 3, 1) == ["  ─"]

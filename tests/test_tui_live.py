@@ -376,16 +376,16 @@ async def test_history_chart_draws_known_values_and_gaps_for_unknown():
         assert lines[0].startswith("● GPU Util (NVML)") and lines[0][18:22] == "100┤"
         assert lines[1].startswith("  100%")
         plot = [ln[PLOT_X:] for ln in lines]
-        # one known sample fills one column from the top (100 %) down to the panel's
-        # baseline; every other bucket is unknown and stays blank
-        cols = {c for p in plot for c, ch in enumerate(p) if ch != " "}
-        assert len(cols) == 1
-        (c,) = cols
+        # one known sample is one line segment at the top (100 %) row; every other
+        # bucket is unknown and stays blank
+        cells = [
+            (r, c) for r, p in enumerate(plot) for c, ch in enumerate(p) if ch != " "
+        ]
+        assert len(cells) == 1
+        ((r, c),) = cells
         # one cell per 1 s bucket: the sample 1 s old sits next to the (empty) "now" cell
+        assert r == 0 and plot[0][c] == "─"
         assert c == len(plot[0]) - 2 and plot[0][-1] == " "
-        filled = [r for r, p in enumerate(plot) if p[c] != " "]
-        assert filled[0] == 0 and filled == list(range(len(filled)))
-        assert lines[len(filled) - 1][18:22] == "  0┤"  # ends on that panel's 0 tick
 
 
 async def test_history_chart_has_one_panel_per_dcgm_metric():

@@ -116,40 +116,43 @@ def meter(
     return segs
 
 
-# eighth blocks, empty to full: a known value always shows at least the lowest one
-_BLOCKS = " ▁▂▃▄▅▆▇█"
-
-
-def block_chart(values: list[float | None], width: int, height: int) -> list[str]:
-    """A filled 0-100 area chart of solid block characters, ``height`` rows of ``width``.
+def line_chart(values: list[float | None], width: int, height: int) -> list[str]:
+    """A thin 0-100 step line of box-drawing characters, nvtop style: ``height`` rows of
+    ``width``, row 0 at the top.
 
     One value per column, oldest first; only the newest ``width`` are drawn, right-aligned.
-    Each row holds eight levels, so the chart resolves ``8 * height`` steps. A known value,
-    0 included, fills at least the lowest eighth of the bottom row (a baseline); None
+    A value sits on row ``round(v / 100 * (height - 1))`` from the bottom, so 0 is the
+    bottom row (a baseline). A change between neighbours is drawn in the later column as
+    ``╯``/``╮`` at the old level, ``│`` between and ``╭``/``╰`` at the new one. None
     leaves the column blank (a gap, never 0).
     """
     if width < 1 or height < 1:
         return []
     vals = list(values[-width:])
     vals = [None] * (width - len(vals)) + vals
-    steps = 8 * height
-    levels: list[int | None] = []
-    for v in vals:
+    grid = [[" "] * width for _ in range(height)]
+
+    def level(v: float) -> int:  # from the bottom
+        return round(min(max(v, 0.0), 100.0) / 100.0 * (height - 1))
+
+    prev: int | None = None
+    for x, v in enumerate(vals):
         if v is None or not math.isfinite(v):
-            levels.append(None)
+            prev = None
+            continue
+        y = level(v)
+        top = height - 1 - y  # as a row index from the top
+        if prev is None or prev == y:
+            grid[top][x] = "─"
         else:
-            frac = min(max(v, 0.0), 100.0) / 100.0
-            levels.append(max(1, round(frac * steps)))
-    rows = []
-    for r in range(height):  # r = 0 is the top row
-        floor = (height - 1 - r) * 8  # levels below this row
-        rows.append(
-            "".join(
-                " " if lv is None else _BLOCKS[min(max(lv - floor, 0), 8)]
-                for lv in levels
-            )
-        )
-    return rows
+            old = height - 1 - prev
+            up = y > prev
+            grid[old][x] = "╯" if up else "╮"
+            grid[top][x] = "╭" if up else "╰"
+            for r in range(min(old, top) + 1, max(old, top)):
+                grid[r][x] = "│"
+        prev = y
+    return ["".join(row) for row in grid]
 
 
 def fmt_vram(mib: float | None) -> str:
