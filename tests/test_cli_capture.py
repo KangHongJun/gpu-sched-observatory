@@ -325,3 +325,17 @@ def test_format_breakdown_lines():
     assert tops and all(len(t.split("x  ", 1)[1]) <= 20 for t in tops)
     assert format_breakdown_lines(None) == []
     assert format_breakdown_lines({"kernel_time_ms": None}) == []
+
+
+def test_format_summary_lines_container():
+    from gso.cli_capture import format_summary_lines
+    from gso.trace.report import build_summary
+
+    fix = Path(__file__).parent / "fixtures" / "nsys_launched_min.sqlite"
+    s = build_summary(fix, gpu=1, mode="container", masked=False)
+    lines = format_summary_lines(s)
+    assert "mode container" in lines[0]
+    assert "context switch rate: N/A (container capture: kernels only)" in lines
+    assert not any(ln.startswith("context pid") for ln in lines)
+    assert any(ln.startswith("kernels:") for ln in lines)
+    assert any("kernel time by category" in ln for ln in lines)

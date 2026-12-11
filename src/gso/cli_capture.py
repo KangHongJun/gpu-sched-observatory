@@ -154,9 +154,12 @@ def format_summary_lines(s: dict) -> list[str]:
     """Key numbers with their caveats: ``N/A`` for unknown, ``≥`` for lower bounds, then every
     summary note and dropped-event hint."""
     ctx = s["ctx"]
-    launched = s["mode"] == "launched"
+    container = s["mode"] == "container"
+    launched = s["mode"] in ("launched", "container")
     rate = ctx["switch_rate_per_s"]
-    if launched:
+    if container:
+        rate_line = "context switch rate: N/A (container capture: kernels only)"
+    elif launched:
         rate_line = "context switch rate: N/A (launched capture: only around the launched process)"
     elif rate is None:
         rate_line = f"context switch rate: {NA}"

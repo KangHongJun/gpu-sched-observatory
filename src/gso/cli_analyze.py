@@ -18,7 +18,7 @@ from pathlib import Path
 
 from gso.cli_capture import format_summary_lines, write_atomic
 from gso.trace.nsys_capture import build_export_command
-from gso.trace.nsys_sqlite import MASKED_GLOBAL_PID
+from gso.trace.nsys_sqlite import MASKED_GLOBAL_PID, kernel_gpus
 from gso.trace.report import build_report
 
 EXIT_USAGE = 2
@@ -58,25 +58,6 @@ def add_parser(sub) -> None:
         default=None,
         help="also write summary.json and timeline.txt (and the exported .sqlite) to DIR",
     )
-
-
-def kernel_gpus(path: Path) -> dict[int, int]:
-    """``gpuId -> kernel time (ns)`` for kernels that map to a GPU; empty if none do."""
-    uri = path.resolve().as_uri() + "?mode=ro"
-    conn = sqlite3.connect(uri, uri=True)
-    try:
-        try:
-            rows = conn.execute(
-                "SELECT d.gpuId, SUM(k.end - k.start) FROM CUPTI_ACTIVITY_KIND_KERNEL k"
-                " JOIN TARGET_INFO_CUDA_DEVICE d ON d.cudaId = k.deviceId"
-                " AND d.pid = (k.globalPid >> 24) & 16777215"
-                " WHERE d.gpuId IS NOT NULL GROUP BY d.gpuId"
-            ).fetchall()
-        except sqlite3.OperationalError:
-            return {}
-    finally:
-        conn.close()
-    return {g: t for g, t in rows}
 
 
 def _has_table(conn: sqlite3.Connection, name: str) -> bool:

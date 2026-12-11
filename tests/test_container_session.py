@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import shutil
+import sqlite3
 import subprocess
 import threading
 from pathlib import Path
 
 import pytest
 
+from gso import capability
 from gso.trace import container_session as cs
+from gso.trace import nsys_capture
 from gso.trace.nsys_capture import CaptureCancelled
 
 ID_A = "a" * 64
@@ -311,3 +315,147 @@ def test_record_interrupt_during_wait_still_stops_and_removes(tmp_path):
         "/tmp/gso-cap-1.nsys-rep",
     ]
     assert not any(a[1] == "cp" for a in f.calls)
+
+
+# ---- capture_container ----
+
+
+FIX = Path(__file__).parent / "fixtures"
+FAKE_UUID_2 = "GPU-00000000-0000-0000-0000-000000000002"
+FAKE_UUID_1 = "GPU-00000000-0000-0000-0000-000000000001"
+
+
+def _caps(nsys="/x/nsys"):
+    gpus = [
+        capability.GpuInfo(1, FAKE_UUID_1, "T", "535", False),
+        capability.GpuInfo(2, FAKE_UUID_2, "T", "535", False),
+    ]
+    return capability.Capabilities(
+        gpus=gpus,
+        dcgm=capability.DcgmStatus(False, "down", {}),
+        nsys_path=nsys,
+        is_root=False,
+        mps_active=False,
+    )
+
+
+def _container():
+    return cs.WrappedContainer(id=ID_A, name="infer", label="infer", pid=4242)
+
+
+def _fake_export(uuid_by_id, calls):
+    """Export stand-in: writes the launched fixture with uuids set per file GPU id."""
+
+    def run(argv, **kw):
+        calls.append((list(argv), kw))
+        sq = Path(argv[argv.index("-o") + 1])
+        shutil.copy(FIX / "nsys_launched_min.sqlite", sq)
+        conn = sqlite3.connect(sq)
+        for gid, u in uuid_by_id.items():
+            conn.execute("UPDATE TARGET_INFO_GPU SET uuid = ? WHERE id = ?", (u, gid))
+        conn.commit()
+        conn.close()
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    return run
+
+
+@pytest.fixture
+def fake_record(monkeypatch):
+    def rec(c, duration_s, host_dir, cancel, run=None, **kw):
+        p = Path(host_dir) / "capture.nsys-rep"
+        p.write_bytes(b"rep")
+        return p
+
+    monkeypatch.setattr(cs, "record", rec)
+
+
+def test_capture_container_maps_file_gpu_to_host_index(tmp_path, fake_record):
+    calls = []
+    run = _fake_export(
+        {1: FAKE_UUID_2.upper()}, calls
+    )  # fixture kernels sit on file id 1
+    summary, _ = cs.capture_container(
+        _container(), 5, tmp_path, _caps(), 2, threading.Event(), run=run
+    )
+    assert summary["gpu"] == 2
+    assert summary["mode"] == "container"
+    assert summary["container"] == "infer"
+    assert "nsys session in container infer (host GPU 2)" in summary["notes"]
+    assert "GPU matched by assumption (no UUID match)" not in summary["notes"]
+    assert calls[0][0][:3] == ["/x/nsys", "export", "--type=sqlite"]
+    assert calls[0][1]["timeout"] == nsys_capture.EXPORT_TIMEOUT_S
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_capture_container_single_gpu_fallback_note(tmp_path, fake_record):
+    run = _fake_export({}, [])
+    summary, _ = cs.capture_container(
+        _container(), 5, tmp_path, _caps(), 2, threading.Event(), run=run
+    )
+    assert summary["gpu"] == 2
+    assert "GPU matched by assumption (no UUID match)" in summary["notes"]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_capture_container_gpu_none_uses_file_uuid(tmp_path, fake_record):
+    run = _fake_export({1: FAKE_UUID_1}, [])
+    summary, _ = cs.capture_container(
+        _container(), 5, tmp_path, _caps(), None, threading.Event(), run=run
+    )
+    assert summary["gpu"] == 1
+
+
+def test_capture_container_gpu_none_without_match_raises(tmp_path, fake_record):
+    run = _fake_export({}, [])
+    with pytest.raises(ValueError):
+        cs.capture_container(
+            _container(), 5, tmp_path, _caps(), None, threading.Event(), run=run
+        )
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_capture_container_matches_uuid_on_non_kernel_file_id(tmp_path, fake_record):
+    # host GPU 2 is in the file as id 0 (no kernels there); kernels are on id 1
+    run = _fake_export({0: FAKE_UUID_2, 1: FAKE_UUID_1}, [])
+    summary, _ = cs.capture_container(
+        _container(), 5, tmp_path, _caps(), 2, threading.Event(), run=run
+    )
+    assert summary["gpu"] == 2
+    assert "GPU matched by assumption (no UUID match)" not in summary["notes"]
+
+
+def test_capture_container_no_nsys_raises_unavailable(tmp_path):
+    with pytest.raises(nsys_capture.CaptureUnavailable):
+        cs.capture_container(
+            _container(), 5, tmp_path, _caps(nsys=None), 2, threading.Event()
+        )
+
+
+def test_capture_container_export_failure_is_container_error(tmp_path, fake_record):
+    def run(argv, **kw):
+        return subprocess.CompletedProcess(argv, 1, "", "boom")
+
+    with pytest.raises(cs.ContainerError):
+        cs.capture_container(
+            _container(), 5, tmp_path, _caps(), 2, threading.Event(), run=run
+        )
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_capture_container_keep_files(tmp_path, fake_record):
+    run = _fake_export({1: FAKE_UUID_2}, [])
+    cs.capture_container(
+        _container(),
+        5,
+        tmp_path,
+        _caps(),
+        2,
+        threading.Event(),
+        run=run,
+        keep_files=True,
+    )
+    assert {p.name for p in tmp_path.iterdir()} == {
+        "capture.nsys-rep",
+        "capture.sqlite",
+    }

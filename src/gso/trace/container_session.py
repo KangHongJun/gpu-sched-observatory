@@ -15,13 +15,19 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from gso.capability import Capabilities
 from gso.trace.nsys_capture import (
     EXPORT_TIMEOUT_S,
     CaptureCancelled,
+    CaptureUnavailable,
+    _remove,
     _run_in_group,
     _tail,
     _validate_name,
+    build_export_command,
 )
+from gso.trace.nsys_sqlite import gpu_ids_by_uuid, kernel_gpus
+from gso.trace.report import build_report
 
 LABEL = "gso.nsys"
 NSYS_MOUNT = "/opt/gso-nsys"
@@ -298,3 +304,78 @@ def record(
     if cancelled:
         raise CaptureCancelled("capture cancelled")
     return dest
+
+
+def _norm_uuid(uuid: str) -> str:
+    return uuid.lower().removeprefix("gpu-")
+
+
+def _match_gpu(
+    sqlite: Path, caps: Capabilities, gpu: int | None
+) -> tuple[int, int, bool]:
+    """``(파일의 GPU id, 호스트 GPU index, UUID 없이 가정했는지)``."""
+    by_uuid = gpu_ids_by_uuid(sqlite)
+    kernel = kernel_gpus(sqlite)
+    if gpu is None:
+        if len(kernel) != 1:
+            raise ValueError("cannot tell which host GPU the container used")
+        (fid,) = kernel
+        host = {_norm_uuid(g.uuid): g.index for g in caps.gpus}
+        for u, i in by_uuid.items():
+            if i == fid and u in host:
+                return fid, host[u], False
+        raise ValueError("cannot match the container's GPU to a host GPU")
+    info = next((g for g in caps.gpus if g.index == gpu), None)
+    if info is not None and _norm_uuid(info.uuid) in by_uuid:
+        return by_uuid[_norm_uuid(info.uuid)], gpu, False
+    if len(kernel) == 1:
+        (fid,) = kernel
+        return fid, gpu, True
+    raise ValueError(f"cannot match the container's GPU to host GPU {gpu}")
+
+
+def capture_container(
+    c: WrappedContainer,
+    duration_s: int,
+    out_dir: Path,
+    caps: Capabilities,
+    gpu: int | None,
+    cancel: threading.Event,
+    run=None,
+    keep_files: bool = False,
+) -> tuple[dict, str]:
+    """컨테이너 세션을 기록해 내보내고, 호스트 GPU 번호로 보고서를 만든다.
+
+    ``gpu``는 호스트 index(None이면 파일의 유일한 커널 GPU에서 찾는다). export 실패는
+    ``ContainerError``. ``keep_files=False``이면 어떤 경로에서도 .nsys-rep/.sqlite를 지운다.
+    """
+    if caps.nsys_path is None:
+        raise CaptureUnavailable("nsys not found on the host")
+    out_dir = Path(out_dir)
+    run = run or _run_in_group
+    sqlite = out_dir / "capture.sqlite"
+    rep = out_dir / "capture.nsys-rep"
+    try:
+        rep = record(c, duration_s, out_dir, cancel, run)
+        argv = build_export_command(caps.nsys_path, rep, sqlite)
+        res = _docker(run, argv, EXPORT_TIMEOUT_S, "nsys export")
+        if res.returncode != 0:
+            raise ContainerError(
+                f"nsys export failed (exit {res.returncode}): "
+                f"{_tail(res.stdout, res.stderr)}"
+            )
+        if cancel.is_set():
+            raise CaptureCancelled("capture cancelled")
+        fid, host, assumed = _match_gpu(sqlite, caps, gpu)
+        summary, timeline = build_report(
+            sqlite, gpu=fid, mode="container", masked=False
+        )
+    finally:
+        if not keep_files:
+            _remove(rep, sqlite)
+    summary["gpu"] = host
+    summary["container"] = c.name
+    if assumed:
+        summary["notes"].append("GPU matched by assumption (no UUID match)")
+    summary["notes"].append(f"nsys session in container {c.name} (host GPU {host})")
+    return summary, timeline

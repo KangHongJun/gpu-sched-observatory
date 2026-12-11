@@ -339,3 +339,10 @@ def test_zoom_label_offset_is_relative_to_window_start(tmp_path):
     _hand_built(p, [(1_500_000_000, 100, 8), (1_520_000_000, 200, 8)])
     _, tl = build_report(p, gpu=1, mode="global", masked=True)
     assert "zoom: +1.500 s .. +5.000 ms, 1 cell = 50 µs" in tl
+
+
+def test_container_mode_notes():
+    s = build_summary(LAUNCHED, gpu=1, mode="container", masked=False)
+    text = "\n".join(s["notes"])
+    assert "직접 실행한 프로세스 주변" not in text
+    assert "컨테이너 nsys 세션 캡처는 컨텍스트 전환을 기록하지 않습니다." in s["notes"]

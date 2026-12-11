@@ -31,6 +31,7 @@ __all__ = [
     "ctx_intervals_with_stats",
     "dropped_hints",
     "gpu_ids_by_uuid",
+    "kernel_gpus",
     "load_ctx_events",
     "load_kernels",
     "load_kernels_with_stats",
@@ -359,6 +360,25 @@ def gpu_ids_by_uuid(path: Path | str) -> dict[str, int]:
             u = str(uuid).lower()
             out[u.removeprefix("gpu-")] = gid
     return out
+
+
+def kernel_gpus(path: Path | str) -> dict[int, int]:
+    """``gpuId -> kernel time (ns)`` for kernels that map to a GPU; empty if none do."""
+    uri = Path(path).resolve().as_uri() + "?mode=ro"
+    conn = sqlite3.connect(uri, uri=True)
+    try:
+        try:
+            rows = conn.execute(
+                "SELECT d.gpuId, SUM(k.end - k.start) FROM CUPTI_ACTIVITY_KIND_KERNEL k"
+                " JOIN TARGET_INFO_CUDA_DEVICE d ON d.cudaId = k.deviceId"
+                " AND d.pid = (k.globalPid >> 24) & 16777215"
+                " WHERE d.gpuId IS NOT NULL GROUP BY d.gpuId"
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return {}
+    finally:
+        conn.close()
+    return {g: t for g, t in rows}
 
 
 def capture_window(path: Path | str) -> tuple[int, int]:
