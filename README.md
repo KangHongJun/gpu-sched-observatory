@@ -17,7 +17,7 @@ are estimates and the tool says so on screen.
 |---|---|
 | `gso doctor` | What can be measured on this machine: GPUs, driver, MIG, DCGM, nsys, root, MPS. |
 | `gso dcgm` | Starts, stops or shows the DCGM container (`gso-dcgm`) the other commands then use on their own. |
-| `gso live` | A terminal screen for one GPU: a header with temperature, power and NVDEC, a per-process table, and history charts, one per DCGM metric (GPU Active (GR), SM Active, SM Occupancy, Tensor Active, DRAM Active; up to 5 minutes, as wide as the terminal). `F2` metrics, `F3` timeline, `F4` capture, `F5` compare. |
+| `gso live` | An nvtop-style terminal screen for one GPU: a header with GPU and memory bars, temperature, power, NVDEC and NVENC; a per-process table; and thin line charts of the history, one per DCGM metric (GPU Active (GR), SM Active, SM Occupancy, Tensor Active, DRAM Active; up to 5 minutes, as wide as the terminal). `F2` metrics, `F3` timeline, `F4` capture, `F5` compare. |
 | `gso capture` | One on-demand Nsight Systems capture (5 to 10 s). Writes a JSON summary and a text timeline of context intervals. A launched capture adds a kernel breakdown. |
 | `gso analyze` | The same report for an nsys file captured elsewhere (another account, a container). |
 | `gso bench` | An MPS A/B benchmark of two workloads on one GPU under five MPS conditions. |
@@ -26,9 +26,10 @@ are estimates and the tool says so on screen.
 
 ### Screens
 
-Live view of GPU 2 with an fp16 matrix-multiply load started about 15 s after gso. The empty
-left part of each chart is time before gso started: unknown samples are left blank, never
-drawn as zero.
+Live view, drawn from **synthetic data** to show the layout (a scripted pattern: idle, a
+steady load, then a varying one; regenerate it with `scripts/demo_live_screenshot.py`). The
+numbers are not a measurement. A measured 0 sits on a chart's baseline; time with no sample,
+such as before gso started, is left blank, never drawn as zero.
 
 ![Live view](docs/images/live.svg)
 

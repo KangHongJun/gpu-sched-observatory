@@ -30,13 +30,16 @@ from gso.tui.capture_job import (
 from gso.tui.timeline_view import ConfirmCaptureScreen, capture_label, timeline_text
 from gso.tui.widgets import (
     NA,
-    braille_chart,
     fmt_pct,
     fmt_power,
     fmt_temp,
     fmt_vram,
     latest,
+    level_style,
+    line_chart,
+    meter,
     process_rows,
+    time_axis,
 )
 
 # /proc/<pid>/comm is cut to 15 chars, so the MPS server appears as "nvidia-cuda-mps".
@@ -56,9 +59,20 @@ _CHART_DCGM = [
 # shown on top only when DCGM is unavailable, so the screen still has a measured line
 _CHART_NVML = ("GPU Util (NVML)", "gpu.util", "white")
 NOTICE_S = 5
-FOOTER = "F2 Metrics | F3 Timeline | F4 Capture | F5 Compare"
-_LABEL_W = 16
-_AXIS_W = _LABEL_W + 1  # chart label column plus the axis line
+# (key, label, view it shows or None), drawn nvtop style: the key, then its label on a bar
+FOOTER_KEYS = [
+    ("F2", "Metrics", "F2"),
+    ("F3", "Timeline", "F3"),
+    ("F4", "Capture", None),
+    ("F5", "Compare", "F5"),
+    ("q", "Quit", None),
+]
+ACCENT = "#5fafaf"  # nvtop-like teal for badges, the table header and the key bar
+_KEY_BAR = f"black on {ACCENT}"
+_KEY_BAR_ACTIVE = "bold black on #87d75f"
+_LABEL_W = 18  # chart legend column: "● label" on the first row, the value under it
+_TICK_W = 4  # "100┤", "   │", "  0┤"
+_AXIS_W = _LABEL_W + _TICK_W
 EXIT_WAIT_S = 15
 CAPTURING = "캡처 중"  # DCGM charts stay visible but are marked while nsys runs (RESULTS, Task 8)
 
@@ -72,14 +86,22 @@ def _truncate(text: str, width: int) -> str:
 class GsoApp(App):
     CSS = """
     Screen { layout: vertical; }
-    #header { height: 1; text-style: bold; }
+    #header, #proc-table, #history, #footer { text-wrap: nowrap; text-overflow: clip; }
+    #header { height: 2; padding: 0 1; }
     #metrics-view { height: 1fr; }
     #timeline-view { height: 1fr; display: none; overflow: hidden; }
     #compare-view { height: 1fr; display: none; overflow-x: auto; overflow-y: auto; }
     #compare-text { width: auto; height: auto; text-wrap: nowrap; text-overflow: clip; }
-    #proc-table { height: auto; max-height: 12; min-height: 2; overflow: hidden; }
-    #history { height: 1fr; min-height: 6; margin-top: 1; overflow: hidden; }
-    #status { height: 1; }
+    #proc-table {
+        height: auto; max-height: 12; min-height: 4; overflow: hidden;
+        border: round #3a7a7a; border-title-style: bold; border-title-color: #87d7d7;
+    }
+    #history {
+        height: 1fr; min-height: 8; overflow: hidden; padding: 0 1;
+        border: round #3a7a7a; border-title-style: bold; border-title-color: #87d7d7;
+        border-subtitle-color: #5f8787;
+    }
+    #status { height: 1; padding: 0 1; color: $warning; }
     #footer { height: 1; }
     """
     BINDINGS: ClassVar = [
@@ -141,20 +163,25 @@ class GsoApp(App):
     # -- layout -----------------------------------------------------------
     def compose(self) -> ComposeResult:
         yield Static("", id="header", markup=False)
-        with Vertical(id="metrics-view"):
-            yield Static("", id="proc-table", markup=False)
+        with Vertical(id="metrics-view"):  # nvtop order: charts, then the processes
             yield Static("", id="history", markup=False)
+            yield Static("", id="proc-table", markup=False)
         yield Static("", id="timeline-view", markup=False)
         with VerticalScroll(id="compare-view"):
             yield Static(self._compare_text, id="compare-text", markup=False)
         yield Static("", id="status", markup=False)
-        yield Static(FOOTER, id="footer", markup=False)
+        yield Static("", id="footer", markup=False)
 
     def on_mount(self) -> None:
         if self._collector is not None:
             self._collector.start()
         self.refresh_view()
+        # the first frame is drawn before layout gives the widgets their sizes
+        self.call_after_refresh(self.refresh_view)
         self.set_interval(self._interval_s, self.refresh_view)
+
+    def on_resize(self) -> None:
+        self.call_after_refresh(self.refresh_view)
 
     async def on_unmount(self) -> None:
         if self._collector is not None:
@@ -278,6 +305,9 @@ class GsoApp(App):
                 return g.name
         return NA
 
+    def _gpu_info(self):
+        return next((g for g in self._caps.gpus if g.index == self._gpu_index), None)
+
     def refresh_view(self) -> None:
         now = self._clock_ns()
         recs = self._buffer.snapshot(since_ns=now - (HISTORY_MAX_S + 2) * _S)
@@ -291,36 +321,97 @@ class GsoApp(App):
         names = dict(cst.process_names) if cst is not None else {}
         rows = process_rows(recs, names, now, self._max_age_ns)
         mps_state = self._mps_state(rows, cst)
-        mps_text = f"MPS {mps_state}"
-        if mps_state != "ON" and self._mps_host_daemon(cst):
-            mps_text += " (MPS daemon on host)"
-        header = " | ".join(
-            [
-                f"GPU {self._gpu_index}",
-                self._gpu_name(cst),
-                mps_text,
-                fmt_temp(val("gpu.temp")),
-                fmt_power(val("gpu.power")),
-                "NVDEC " + fmt_pct(val("gpu.dec_util")),
-            ]
-        )
-        self.query_one("#header", Static).update(header)
+        self.query_one("#header", Static).update(self._header_text(cst, mps_state, val))
         self.query_one("#timeline-view", Static).update(
             timeline_text(self._capture_report)
         )
-
-        self.query_one("#proc-table", Static).update(
-            self._process_text(rows, recs, now, mps_state == "ON")
-        )
+        table = self.query_one("#proc-table", Static)
+        title = f"Processes on GPU {self._gpu_index}"
+        if self._capture_report is not None and mps_state != "ON":
+            title += f" · CTX SW/s ({capture_label(self._capture_report)})"
+        table.border_title = title
+        table.update(self._process_text(rows, recs, now, mps_state == "ON"))
         self.query_one("#history", Static).update(self._history_text(recs, now))
         self.query_one("#status", Static).update(self._status_text(cst, now))
+        self.query_one("#footer", Static).update(self._footer_text())
 
-    def _process_text(self, rows, recs: list[Record], now: int, mps_on: bool) -> str:
+    def _header_text(self, cst, mps_state: str, val) -> Text:
+        """Two lines, nvtop style: device badge, name, MPS and sensors; then the GPU and
+        memory bars (NVML: whole-GPU utilisation and memory, which the charts do not show)."""
+        width = max(
+            20, self.query_one("#header", Static).size.width or self.size.width - 2
+        )
+        t = Text(no_wrap=True, overflow="crop")
+        t.append(f" GPU {self._gpu_index} ", style=f"bold {_KEY_BAR}")
+        t.append(f" {self._gpu_name(cst)}", style="bold")
+        mps_text = f"MPS {mps_state}"
+        if mps_state != "ON" and self._mps_host_daemon(cst):
+            mps_text += " (MPS daemon on host)"
+        mps_style = {"ON": "bold yellow", "OFF": "green"}.get(mps_state, "dim")
+        t.append("  ")
+        t.append(mps_text, style=mps_style)
+        sensors: list[tuple[str, str, str | None]] = [
+            ("TEMP ", fmt_temp(val("gpu.temp")), None),
+            ("POW ", self._power_text(val("gpu.power")), None),
+            ("NVDEC ", fmt_pct(val("gpu.dec_util")), level_style(val("gpu.dec_util"))),
+            ("NVENC ", fmt_pct(val("gpu.enc_util")), level_style(val("gpu.enc_util"))),
+        ]
+        right = "  ".join(k + v for k, v, _ in sensors)
+        t.append(" " * max(2, width - len(t.plain) - len(right)))
+        for i, (k, v, style) in enumerate(sensors):
+            if i:
+                t.append("  ")
+            t.append(k, style="bold cyan")
+            t.append(v, style=style if v != NA else "dim")
+
+        util = val("gpu.util")
+        used = val("gpu.mem_used")
+        info = self._gpu_info()
+        total = info.mem_total_mib if info is not None else None
+        mem_pct = used / total * 100 if used is not None and total else None
+        if used is None:
+            mem_text = NA
+        elif total:
+            mem_text = f"{fmt_vram(used)}/{fmt_vram(total)}"
+        else:
+            mem_text = fmt_vram(used)
+        half = (width - 2) // 2
+        t.append("\n")
+        for text, style in meter("GPU", util, fmt_pct(util), half):
+            t.append(text, style=style)
+        t.append("  ")
+        for text, style in meter("MEM", mem_pct, mem_text, width - 2 - half):
+            t.append(text, style=style)
+        return t
+
+    def _power_text(self, watts: float | None) -> str:
+        """``135 / 230 W`` with the enforced limit when NVML gave one, else ``135 W``."""
+        info = self._gpu_info()
+        limit = info.power_limit_w if info is not None else None
+        if watts is None or not limit:
+            return fmt_power(watts)
+        return f"{watts:.0f} / {limit:.0f} W"
+
+    def _footer_text(self) -> Text:
+        t = Text(no_wrap=True, overflow="crop")
+        for key, label, view in FOOTER_KEYS:
+            t.append(key, style="bold")
+            t.append(
+                f"{label} ", style=_KEY_BAR_ACTIVE if view == self._view else _KEY_BAR
+            )
+            t.append(" ")
+        return t
+
+    def _process_text(self, rows, recs: list[Record], now: int, mps_on: bool) -> Text:
+        """nvtop-style table: a full-width header bar, then one row per process with the
+        command last so it can use the rest of the line."""
+        width = max(
+            20, self.query_one("#proc-table", Static).size.width or self.size.width - 2
+        )
         rates = self._ctx_rates() if not mps_on else {}
-        note = ""
-        if self._capture_report is not None and not mps_on:
-            note = f" ({capture_label(self._capture_report)})"
-        lines = [f"{'PID':<8}{'PROCESS':<18}{'SM UTIL':>8}{'VRAM':>8}  CTX SW/s{note}"]
+        out = Text(no_wrap=True, overflow="crop")
+        head = f"{'PID':>8}  {'SM UTIL':>7}  {'VRAM':>6}  {'CTX SW/s':>9}  PROCESS"
+        out.append(f"{head:<{width}}", style=f"bold {_KEY_BAR}")
         for r in rows:
             sm = NA if r.sm_util is None else f"{r.sm_util:.0f}%"
             if mps_on:
@@ -328,15 +419,22 @@ class GsoApp(App):
             else:
                 rate = rates.get(r.pid)
                 ctx = NA if rate is None else f"{rate:.1f}"
-            lines.append(
-                f"{r.pid:<8}{r.name[:17]:<18}{sm:>8}{fmt_vram(r.vram_mib):>8}  {ctx}"
-            )
+            out.append("\n")
+            out.append(f"{r.pid:>8}", style="cyan")
+            out.append("  ")
+            out.append(f"{sm:>7}", style=level_style(r.sm_util) or "dim")
+            out.append(f"  {fmt_vram(r.vram_mib):>6}  ")
+            out.append(f"{ctx:>9}", style="dim" if ctx.startswith(NA) else None)
+            out.append(f"  {r.name}", style="bold")
         if not rows:
             seen = latest(
                 recs, "gpu.util", None, now_ns=now, max_age_ns=self._max_age_ns
             )
-            lines.append("(no GPU processes)" if seen is not None else NA)
-        return "\n".join(lines)
+            out.append("\n")
+            out.append(
+                "(no GPU processes)" if seen is not None else NA, style="dim italic"
+            )
+        return out
 
     def _ctx_rates(self) -> dict[int, float | None]:
         if self._capture_report is None:
@@ -364,43 +462,53 @@ class GsoApp(App):
 
     def _history_text(self, recs: list[Record], now: int) -> Text:
         """One small 0-100 % chart per metric, stacked (small multiples): the DCGM lines
-        sit close together under load, so overlaid lines would hide each other."""
-        size = self.query_one("#history", Static).size
-        plot_w = max(10, (size.width or self.size.width) - _AXIS_W)
-        plot_h = max(2, (size.height or 6) - 2)  # title line + time axis
+        sit close together under load, so overlaid lines would hide each other. The span
+        and the capture mark go in the frame's title; each baseline carries the ages."""
+        hist = self.query_one("#history", Static)
+        plot_w = max(10, (hist.size.width or self.size.width - 4) - _AXIS_W)
+        plot_h = max(2, hist.size.height or 6)
         bucket_s = self._bucket_ns / _S
-        cols = min(2 * plot_w, int(HISTORY_MAX_S / bucket_s))
-        plot_w = (cols + 1) // 2
+        cols = min(plot_w, int(HISTORY_MAX_S / bucket_s))  # one bucket per cell
+        plot_w = cols
         lines = list(_CHART_DCGM)
         if not self._caps.dcgm.available:
             lines.insert(0, _CHART_NVML)
         base, extra = divmod(plot_h, len(lines))  # spread the leftover rows
 
-        out = Text(no_wrap=True, overflow="crop")
-        out.append(f"History, 0-100 % per chart (last {cols * bucket_s:.0f} s)")
+        title = f"History, 0-100 % · last {cols * bucket_s:.0f} s"
         if self._capture_running:
-            out.append(f"  DCGM {CAPTURING}")
+            title += f" · DCGM {CAPTURING}"
+        hist.border_title = title
+
+        out = Text(no_wrap=True, overflow="crop")
+        first = True
         for i, (label, metric, colour) in enumerate(lines):
             panel_h = max(2, base + (1 if i < extra else 0))
             cur = latest(recs, metric, None, now_ns=now, max_age_ns=self._max_age_ns)
-            side = [label, fmt_pct(None if cur is None else cur.value)]
-            grid = braille_chart(
-                [self._series(recs, metric, now, cols)], plot_w, panel_h
-            )
+            value = fmt_pct(None if cur is None else cur.value)
+            # nvtop style: the plot rows, then a dim 0 baseline closing the panel
+            data_h = panel_h - 1
+            grid = line_chart(self._series(recs, metric, now, cols), plot_w, data_h)
+            grid.append(time_axis(plot_w, bucket_s))
             for r, row in enumerate(grid):
-                text = side[r] if r < len(side) else ""
-                out.append(f"\n{text:<{_LABEL_W}}│")
-                for ch, who in row:
-                    out.append(ch, style=colour if who is not None else None)
-        left = f"-{cols * bucket_s:.0f}s"
-        out.append(
-            "\n"
-            + " " * _LABEL_W
-            + "└"
-            + left
-            + "─" * max(0, plot_w - len(left) - 3)
-            + "now"
-        )
+                if not first:
+                    out.append("\n")
+                first = False
+                if r == 0:
+                    out.append("● ", style=colour)
+                    out.append(f"{label:<{_LABEL_W - 2}}", style="bold")
+                elif r == 1:
+                    out.append("  ")
+                    style = f"bold {colour}" if value != NA else "dim"
+                    out.append(f"{value:<{_LABEL_W - 2}}", style=style)
+                else:
+                    out.append(" " * _LABEL_W)
+                if r == data_h:
+                    out.append("   └" + row, style="dim")
+                    continue
+                tick = "100┤" if r == 0 else ("  0┤" if r == data_h - 1 else "   │")
+                out.append(tick, style="dim")
+                out.append(row, style=colour)
         return out
 
     def _status_text(self, cst, now: int) -> str:

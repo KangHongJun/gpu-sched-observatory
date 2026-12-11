@@ -30,6 +30,10 @@ class GpuInfo:
     name: str
     driver: str
     mig_enabled: bool
+    # total device memory, for the live screen's memory bar; None when NVML did not say
+    mem_total_mib: float | None = field(default=None, compare=False)
+    # enforced power limit in W, shown as the live screen's "POW used / limit W"
+    power_limit_w: float | None = field(default=None, compare=False)
 
 
 @dataclass
@@ -122,7 +126,13 @@ def _query_nvml(nvml) -> tuple[list[GpuInfo], bool, str | None]:
             except Exception as e:  # noqa: BLE001 - 이 장치만 건너뛴다
                 skipped.append(f"GPU {i}: {call} failed ({e})")
                 continue
-            gpus.append(GpuInfo(i, uuid, name, driver, mig))
+            mem_total = None
+            with contextlib.suppress(Exception):
+                mem_total = nvml.nvmlDeviceGetMemoryInfo(h).total / (1024 * 1024)
+            power_limit = None
+            with contextlib.suppress(Exception):
+                power_limit = nvml.nvmlDeviceGetEnforcedPowerLimit(h) / 1000
+            gpus.append(GpuInfo(i, uuid, name, driver, mig, mem_total, power_limit))
             with contextlib.suppress(Exception):
                 if nvml.nvmlDeviceGetMPSComputeRunningProcesses(h):
                     mps = True

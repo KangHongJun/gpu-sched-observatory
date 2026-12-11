@@ -80,9 +80,20 @@ async def start_capture(app, pilot):
 
 
 def row(app, pid):
+    """Cells of one process row: PID, SM UTIL, VRAM, CTX SW/s, PROCESS."""
     return next(
-        ln for ln in text(app, "proc-table").splitlines() if ln.startswith(str(pid))
+        ln.split()
+        for ln in text(app, "proc-table").splitlines()
+        if ln.split()[:1] == [str(pid)]
     )
+
+
+def table_title(app):
+    return str(app.query_one("#proc-table", Static).border_title)
+
+
+def history_title(app):
+    return str(app.query_one("#history", Static).border_title)
 
 
 async def test_f4_confirm_runs_worker_and_fills_ctx_column():
@@ -90,18 +101,17 @@ async def test_f4_confirm_runs_worker_and_fills_ctx_column():
     app = make(r)
     async with app.run_test(size=(120, 35)) as pilot:
         await settle(pilot)
-        assert "N/A" in row(app, 1420)
+        assert row(app, 1420)[3] == "N/A"
         await start_capture(app, pilot)
         assert await until(pilot, lambda: "123.5" in text(app, "proc-table"))
         assert r.calls == [(5, 1)]
         assert (
             r.thread_names[0] != threading.main_thread().name
         )  # worker thread, not the UI
-        assert row(app, 1420).rstrip().endswith("123.5")
-        assert row(app, 1421).rstrip().endswith("N/A")
-        head = text(app, "proc-table").splitlines()[0]
+        assert row(app, 1420)[3] == "123.5"
+        assert row(app, 1421)[3] == "N/A"
         t = time.strftime("%H:%M:%S", time.localtime(STARTED_NS / 1e9))
-        assert f"CTX SW/s (capture {t}, 5 s)" in head
+        assert f"CTX SW/s (capture {t}, 5 s)" in table_title(app)
 
 
 async def test_confirm_text_is_honest():
@@ -161,7 +171,9 @@ async def test_mps_overrides_ctx_column():
         await start_capture(app, pilot)
         await until(pilot, lambda: app._capture_report is not None)
         await settle(pilot)
-        assert "N/A (MPS)" in row(app, 1420) and "123.5" not in text(app, "proc-table")
+        assert row(app, 1420)[3:5] == ["N/A", "(MPS)"]
+        assert "123.5" not in text(app, "proc-table")
+        assert "CTX SW/s" not in table_title(app)
 
 
 async def test_running_state_f4_ignored_and_dcgm_marked():
@@ -169,13 +181,12 @@ async def test_running_state_f4_ignored_and_dcgm_marked():
     app = make(r)
     async with app.run_test(size=(120, 35)) as pilot:
         await settle(pilot)
-        assert "캡처 중" not in text(app, "history")
+        assert "캡처 중" not in history_title(app)
         await start_capture(app, pilot)
         assert await until(pilot, r.started.is_set)
         await settle(pilot)
         assert "capture running" in text(app, "status")
-        first = text(app, "history").splitlines()[0]
-        assert "DCGM 캡처 중" in first  # DCGM charts stay, marked
+        assert "DCGM 캡처 중" in history_title(app)  # DCGM charts stay, marked
         assert "캡처 중" not in text(app, "header")  # NVML values are not marked
         await pilot.press("f4")
         await settle(pilot)
@@ -184,7 +195,7 @@ async def test_running_state_f4_ignored_and_dcgm_marked():
         r.release.set()
         assert await until(pilot, lambda: not app._capture_running)
         await settle(pilot)
-        assert "캡처 중" not in text(app, "history")
+        assert "캡처 중" not in history_title(app)
         assert "capture running" not in text(app, "status")
         assert len(r.calls) == 1
 

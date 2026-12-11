@@ -3,13 +3,16 @@ import pytest
 from gso.record import Quality, Record, Scope, unsupported
 from gso.tui.widgets import (
     ProcessRow,
-    braille_chart,
     fmt_pct,
     fmt_power,
     fmt_temp,
     fmt_vram,
     latest,
+    level_style,
+    line_chart,
+    meter,
     process_rows,
+    time_axis,
 )
 
 NOW = 100_000_000_000
@@ -97,54 +100,11 @@ def chars(grid):
     return ["".join(ch for ch, _ in row) for row in grid]
 
 
-def test_braille_chart_shape_and_blank():
-    grid = braille_chart([[None] * 8], 4, 3)
-    assert len(grid) == 3 and all(len(row) == 4 for row in grid)
-    assert chars(grid) == ["    "] * 3
-    assert all(who is None for row in grid for _, who in row)
-    assert braille_chart([[50.0]], 0, 3) == [] and braille_chart([[50.0]], 3, 0) == []
-
-
-def test_braille_chart_extremes_land_on_top_and_bottom_dot_rows():
-    # one cell high, one cell wide: left column 0 -> bottom dot, right column 100 -> top dot
-    (row,) = braille_chart([[0.0, 100.0]], 1, 1)
-    ch, who = row[0]
-    bits = ord(ch) - 0x2800
-    assert bits & 0x40  # left column, bottom row
-    assert bits & 0x08  # right column, top row
-    assert who == 0
-
-
-def test_braille_chart_joins_neighbours_and_leaves_gaps_for_none():
-    # the jump from 0 to 100 is drawn as a vertical run in the second column
-    top, bottom = braille_chart([[0.0, 100.0]], 1, 2)
-    right = 0x08 | 0x10 | 0x20 | 0x80
-    assert (ord(top[0][0]) - 0x2800) & right == right
-    # the bottom dot of the run is the left column's own sample, not repeated on the right
-    assert (ord(bottom[0][0]) - 0x2800) & right == 0x08 | 0x10 | 0x20
-    assert (ord(bottom[0][0]) - 0x2800) & 0x40
-    # None breaks the line: nothing is drawn for the unknown sample
-    (row,) = braille_chart([[None, None, 50.0, None]], 2, 1)
-    assert row[0] == (" ", None) and row[1][0] != " "
-
-
-def test_braille_chart_newest_right_aligned_and_clamped():
-    (row,) = braille_chart([[100.0] * 10 + [-20.0, 500.0]], 2, 1)
-    assert row[0][0] != " "  # only the newest four samples are drawn
-    (short,) = braille_chart([[50.0]], 3, 1)
-    assert [ch == " " for ch, _ in short] == [True, True, False]
-
-
-def test_braille_chart_later_series_owns_shared_cells():
-    (row,) = braille_chart([[50.0, 50.0], [50.0, 50.0]], 1, 1)
-    assert row[0][1] == 1
-
-
 def test_formatters():
     assert fmt_vram(2457.6) == "2.4G"
     assert fmt_vram(512) == "512M"
     assert fmt_vram(None) == "N/A"
-    assert fmt_temp(64.0) == "64 C"
+    assert fmt_temp(64.0) == "64°C"
     assert fmt_temp(None) == "N/A"
     assert fmt_power(178.4) == "178 W"
     assert fmt_power(None) == "N/A"
@@ -153,3 +113,71 @@ def test_formatters():
 @pytest.mark.parametrize("v", [float("nan"), float("inf"), float("-inf")])
 def test_fmt_pct_non_finite_is_na(v):
     assert fmt_pct(v) == "N/A"
+
+
+def test_level_style_bands():
+    assert [level_style(v) for v in (0, 49.9, 50, 79.9, 80, 100)] == [
+        "green", "green", "yellow", "yellow", "red", "red",
+    ]  # fmt: skip
+    assert level_style(None) is None and level_style(float("nan")) is None
+
+
+def plain(segs):
+    return "".join(t for t, _ in segs)
+
+
+def test_meter_layout_and_colours():
+    segs = meter("GPU", 50.0, "50%", 25)
+    assert plain(segs) == "GPU[||||||||||       50%]"
+    assert len(plain(segs)) == 25
+    bar = [s for t, s in segs if t == "|"]
+    assert bar[0] == "green" and bar[-1] == "yellow"  # warmer towards the right
+    full = meter("GPU", 100.0, "", 14)
+    assert [s for t, s in full if t == "|"][-1] == "red"
+
+
+def test_meter_unknown_draws_no_bar_and_text_is_clipped():
+    assert plain(meter("MEM", None, "N/A", 12)) == "MEM[    N/A]"
+    # too long: keep the start (the used amount), never a tail that reads as usage
+    assert plain(meter("MEM", 10.0, "10.8G/24.0G", 10)) == "MEM[10.8G]"
+
+
+def test_line_chart_shape_and_blank():
+    assert line_chart([None] * 8, 4, 3) == ["    "] * 3
+    assert line_chart([50.0], 0, 3) == [] and line_chart([50.0], 3, 0) == []
+
+
+def test_line_chart_steps_up_and_down():
+    # 3 rows: 0 -> bottom, 50 -> middle, 100 -> top
+    assert line_chart([0.0, 0.0, 100.0, 100.0, 50.0], 5, 3) == [
+        "  ╭─╮",
+        "  │ ╰",
+        "──╯  ",
+    ]
+
+
+def test_line_chart_zero_is_a_baseline_and_none_a_gap():
+    assert line_chart([0.0, None, 0.0], 3, 2) == ["   ", "─ ─"]
+    # a gap breaks the line: the value after it starts fresh, without a connector
+    assert line_chart([0.0, None, 100.0], 3, 2) == ["  ─", "─  "]
+    assert line_chart([float("nan")], 1, 1) == [" "]
+
+
+def test_line_chart_newest_right_aligned_and_clamped():
+    assert line_chart([100.0] * 10 + [-20.0, 500.0], 2, 2) == [" ╭", "─╯"]
+    assert line_chart([50.0], 3, 1) == ["  ─"]
+
+
+def test_time_axis_labels_end_on_their_age_column():
+    axis = time_axis(40, 1.0)
+    assert axis == "───────30s────────────15s────────────now"
+    assert len(axis) == 40
+    # column c shows the bucket (39 - c) s old: "15s" ends on column 24, "30s" on 9
+    assert axis[22:25] == "15s" and axis[7:10] == "30s"
+
+
+def test_time_axis_step_grows_with_the_bucket_and_drops_what_does_not_fit():
+    # 2 s buckets: 15 s would be 7.5 columns, so the step is 30 s (15 columns)
+    assert time_axis(40, 2.0) == "───────60s────────────30s────────────now"
+    assert time_axis(16, 1.0) == "─" * 13 + "now"  # 15s would touch "now"
+    assert time_axis(2, 1.0) == "──" and time_axis(0, 1.0) == ""
