@@ -43,12 +43,12 @@ def test_render_uses_session_and_label(tmp_path):
 
 def test_bad_name_is_usage_error(tmp_path, capsys):
     _, exe = _nsys(tmp_path)
-    assert cli_nsys_wrap.run(_args("a b"), find_nsys=lambda: str(exe)) == EXIT_USAGE
+    assert cli_nsys_wrap.run(_args("a b"), find=lambda: str(exe)) == EXIT_USAGE
     assert capsys.readouterr().err.startswith("gso nsys-wrap: ")
 
 
 def test_no_nsys_is_unavailable(capsys):
-    assert cli_nsys_wrap.run(_args(), find_nsys=lambda: None) == EXIT_UNAVAILABLE
+    assert cli_nsys_wrap.run(_args(), find=lambda: None) == EXIT_UNAVAILABLE
     err = capsys.readouterr().err
     assert err.startswith("gso nsys-wrap: ") and "nsys not found" in err
 
@@ -57,11 +57,32 @@ def test_root_without_bin_nsys_is_unavailable(tmp_path, capsys):
     odd = tmp_path / "x" / "nsys"
     odd.parent.mkdir()
     odd.write_text("")
-    assert cli_nsys_wrap.run(_args(), find_nsys=lambda: str(odd)) == EXIT_UNAVAILABLE
+    assert cli_nsys_wrap.run(_args(), find=lambda: str(odd)) == EXIT_UNAVAILABLE
     assert "bin/nsys" in capsys.readouterr().err
 
 
 def test_run_prints(tmp_path, capsys):
     _, exe = _nsys(tmp_path)
-    assert cli_nsys_wrap.run(_args(), find_nsys=lambda: str(exe)) == 0
+    assert cli_nsys_wrap.run(_args(), find=lambda: str(exe)) == 0
     assert "# add to `docker run`:" in capsys.readouterr().out
+
+
+def test_cli_parses_name_option(tmp_path, monkeypatch, capsys):
+    from gso import cli
+
+    root, exe = _nsys(tmp_path)
+    exe.chmod(0o755)
+    monkeypatch.setenv("NSYS", str(exe))
+    assert cli.main(["nsys-wrap", "--name", "job"]) == 0
+    assert f"-v {root.resolve()}:/opt/gso-nsys:ro" in capsys.readouterr().out
+
+
+def test_default_lookup_finds_deep_install(tmp_path, monkeypatch):
+    from gso import capability
+
+    exe = tmp_path / "opt" / "nsys" / "a" / "b" / "c" / "bin" / "nsys"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("NSYS", raising=False)
+    assert capability.find_nsys(which=lambda _n: None) == str(exe)

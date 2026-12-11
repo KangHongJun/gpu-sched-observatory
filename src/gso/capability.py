@@ -328,6 +328,15 @@ def _find_nsys(environ, which, glob) -> str | None:
     return None
 
 
+def find_nsys(environ=None, which=None, glob=None) -> str | None:
+    """nsys as ``detect`` finds it: $NSYS, PATH, then ~/opt/nsys/**/bin/nsys (recursive)."""
+    return _find_nsys(
+        os.environ if environ is None else environ,
+        which or shutil.which,
+        glob or (lambda p: _glob.glob(p, recursive=True)),
+    )
+
+
 def _default_mps_listing() -> bool:
     # pgrep은 15자로 잘린 comm과 비교하므로 전체 이름 nvidia-cuda-mps-control은
     # 매칭되지 않는다. 잘린 이름 nvidia-cuda-mps(control·server 공통)를 정확 일치로 찾는다.

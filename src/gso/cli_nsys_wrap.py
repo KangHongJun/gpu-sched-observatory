@@ -6,14 +6,12 @@ container's CUDA kernels through the session named here.
 
 from __future__ import annotations
 
-import glob
 import os
-import shutil
 import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from gso.capability import _find_nsys
+from gso.capability import find_nsys
 from gso.cli_capture import EXIT_UNAVAILABLE, EXIT_USAGE
 from gso.trace.container_session import (
     FLUSH_INTERVAL_MS,
@@ -35,7 +33,8 @@ def add_parser(sub) -> None:
         ),
     )
     p.add_argument(
-        "name",
+        "--name",
+        required=True,
         help="session name: a plain label (letters, digits, - _ .) for the container",
     )
 
@@ -65,17 +64,13 @@ def render(
     )
 
 
-def _default_find() -> str | None:
-    return _find_nsys(os.environ, shutil.which, glob.glob)
-
-
-def run(args, find_nsys: Callable[[], str | None] = _default_find) -> int:
+def run(args, find: Callable[[], str | None] = find_nsys) -> int:
     try:
         _validate_name(args.name)
     except ValueError as exc:
         print(f"gso nsys-wrap: {exc}", file=sys.stderr)
         return EXIT_USAGE
-    nsys = find_nsys()
+    nsys = find()
     if not nsys:
         print(
             "gso nsys-wrap: nsys not found (set NSYS or put it on PATH)",
