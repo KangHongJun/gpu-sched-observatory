@@ -82,13 +82,47 @@ def process_rows(
     return rows
 
 
+def level_style(pct: float | None) -> str | None:
+    """Colour for a 0-100 value, htop/nvtop style: green, yellow from 50, red from 80."""
+    if pct is None or not math.isfinite(pct):
+        return None
+    return "green" if pct < 50 else ("yellow" if pct < 80 else "red")
+
+
+def meter(
+    label: str, pct: float | None, text: str, width: int
+) -> list[tuple[str, str | None]]:
+    """``GPU[||||||     37%]`` as (text, style) segments, ``width`` cells in all.
+
+    ``pct`` (0-100) sets how many cells carry a ``|``; each cell is coloured by its own
+    position (green, yellow, red) so a fuller bar turns warmer. ``text`` is right-aligned
+    inside the brackets, over the bar. None draws no bar (never an empty-looking 0).
+    """
+    inner = max(1, width - len(label) - 2)
+    text = text[:inner]
+    filled = 0
+    if pct is not None and math.isfinite(pct):
+        filled = round(min(max(pct, 0.0), 100.0) / 100.0 * inner)
+    start_text = inner - len(text)
+    segs: list[tuple[str, str | None]] = [(label, "bold cyan"), ("[", "bold")]
+    for i in range(inner):
+        if i >= start_text:
+            segs.append((text[i - start_text], "bold"))
+        elif i < filled:
+            segs.append(("|", level_style(100.0 * (i + 1) / inner)))
+        else:
+            segs.append((" ", None))
+    segs.append(("]", "bold"))
+    return segs
+
+
 # braille dot bits by (column 0-1, row 0-3 from the top) inside one character cell
 _DOT = ((0x01, 0x02, 0x04, 0x40), (0x08, 0x10, 0x20, 0x80))
 BRAILLE_BLANK = 0x2800
 
 
 def braille_chart(
-    series: list[list[float | None]], width: int, height: int
+    series: list[list[float | None]], width: int, height: int, *, fill: bool = False
 ) -> list[list[tuple[str, int | None]]]:
     """Overlaid 0-100 line plots in braille, nvtop style.
 
@@ -97,7 +131,9 @@ def braille_chart(
     joined by a vertical run so a series reads as a line; None draws nothing (a gap, never
     0). Returns ``height`` rows of ``width`` cells as ``(char, owner)``: owner is the index
     of the last series that set a dot in that cell (later series draw on top), None if the
-    cell is empty (char is a space).
+    cell is empty (char is a space). With ``fill`` every known value also sets the dots
+    below it down to the baseline (an area chart); a 0 is then the baseline row alone,
+    still distinct from a gap.
     """
     if width < 1 or height < 1:
         return []
@@ -119,9 +155,12 @@ def braille_chart(
                 prev = None
                 continue
             y = ydot(v)
-            lo, hi = (y, y) if prev is None else (min(y, prev), max(y, prev))
+            if fill:
+                lo, hi = y, rows - 1
+            else:
+                lo, hi = (y, y) if prev is None else (min(y, prev), max(y, prev))
             for yy in range(lo, hi + 1):
-                if prev is not None and yy == prev and yy != y:
+                if not fill and prev is not None and yy == prev and yy != y:
                     continue  # the previous column already holds this dot
                 cy, cx = yy // 4, x // 2
                 bits[cy][cx] |= _DOT[x % 2][yy % 4]
@@ -145,7 +184,7 @@ def fmt_vram(mib: float | None) -> str:
 
 
 def fmt_temp(c: float | None) -> str:
-    return NA if c is None else f"{c:.0f} C"
+    return NA if c is None else f"{c:.0f}°C"
 
 
 def fmt_power(w: float | None) -> str:

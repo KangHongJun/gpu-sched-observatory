@@ -72,17 +72,17 @@ def screen_text(app):
     return "\n".join(str(w.content) for w in app.query(Static))
 
 
+LEGEND_W = 18  # "● label" row, then the value row under it
+PLOT_X = LEGEND_W + 4  # after the "100┤" tick column
+
+
 def chart_values(app):
-    """{chart label: value text} from the history charts (label row, then value row)."""
-    side = [ln[:16].rstrip() for ln in text(app, "history").splitlines()[1:-1]]
-
-    def is_value(t):
-        return t == "N/A" or t.endswith("%")
-
+    """{chart label: value text} from the history charts' legend column."""
+    side = [ln[:LEGEND_W].strip() for ln in text(app, "history").splitlines()]
     return {
-        side[i]: side[i + 1]
+        side[i][2:]: side[i + 1]
         for i in range(len(side) - 1)
-        if side[i] and not is_value(side[i]) and is_value(side[i + 1])
+        if side[i].startswith("● ")
     }
 
 
@@ -129,11 +129,14 @@ async def test_measured_values_and_header():
             "DRAM Active": "67%",
         }
         h = text(app, "header")
-        assert h.startswith("GPU 1 | Test GPU 9000 |")
-        assert "64 C" in h and "178 W" in h and "MPS OFF" in h and "NVDEC 84%" in h
-        assert "F2 Metrics | F3 Timeline | F4 Capture | F5 Compare" in text(
-            app, "footer"
-        )
+        assert h.startswith(" GPU 1  Test GPU 9000  MPS OFF")
+        assert "TEMP 64°C" in h and "POW 178 W" in h and "NVDEC 84%" in h
+        bars = h.splitlines()[1]
+        assert bars.startswith("GPU[|") and "37%]" in bars
+        assert "MEM[" in bars  # no memory record in this buffer
+        f = text(app, "footer")
+        for key in ("F2Metrics", "F3Timeline", "F4Capture", "F5Compare", "qQuit"):
+            assert key in f
 
 
 async def test_empty_buffer_is_all_na_and_no_zero_percent():
@@ -143,7 +146,9 @@ async def test_empty_buffer_is_all_na_and_no_zero_percent():
         values = chart_values(app)
         assert all(values[label] == "N/A" for label in CHART_LABELS)
         h = text(app, "header")
-        assert h.count("N/A") == 3  # temp, power, NVDEC
+        # temp, power, NVDEC, NVENC, and the GPU and MEM bars; the bars stay empty
+        assert h.count("N/A") == 6
+        assert "|" not in h.splitlines()[1]
         assert "0%" not in screen_text(app)
 
 
@@ -156,7 +161,7 @@ async def test_stale_values_are_na_not_old_numbers():
         values = chart_values(app)
         assert all(values[label] == "N/A" for label in CHART_LABELS)
         assert "78" not in text(app, "history")
-        assert "64 C" not in text(app, "header")
+        assert "64°C" not in text(app, "header")
         assert "1420" not in text(app, "proc-table")
         assert "0%" not in screen_text(app)
 
@@ -184,14 +189,10 @@ async def test_process_table_rows():
         for col in ("PID", "PROCESS", "SM UTIL", "VRAM", "CTX SW/s"):
             assert col in t
         rows = t.splitlines()[1:]
-        assert rows[0].split()[:4] == [
-            "1421",
-            "?",
-            "62%",
-            "512M",
-        ]  # sorted by SM util desc
-        assert rows[1].split()[:4] == ["1420", "decoder", "8%", "2.4G"]
-        assert all(r.rstrip().endswith("N/A") and "N/A (MPS)" not in r for r in rows)
+        # PID, SM UTIL, VRAM, CTX SW/s, PROCESS; sorted by SM util desc
+        assert rows[0].split() == ["1421", "62%", "512M", "N/A", "?"]
+        assert rows[1].split() == ["1420", "8%", "2.4G", "N/A", "decoder"]
+        assert all("N/A (MPS)" not in r for r in rows)
 
 
 class _C:
@@ -220,7 +221,7 @@ async def test_mps_client_on_watched_gpu_is_on_and_ctx_na():
     async with app.run_test() as pilot:
         await settle(pilot)
         rows = text(app, "proc-table").splitlines()[1:]
-        assert len(rows) == 2 and all(r.rstrip().endswith("N/A (MPS)") for r in rows)
+        assert len(rows) == 2 and all(r.split()[3:5] == ["N/A", "(MPS)"] for r in rows)
         assert "MPS ON" in text(app, "header")
 
 
@@ -286,7 +287,7 @@ async def test_dropped_process_value_shows_na_in_cell():
     async with app.run_test() as pilot:
         await settle(pilot)
         row = text(app, "proc-table").splitlines()[1]
-        assert row.split()[:4] == ["1500", "?", "N/A", "100M"]
+        assert row.split() == ["1500", "N/A", "100M", "N/A", "?"]
 
 
 async def test_dcgm_unavailable_reason_on_status_line():
@@ -368,15 +369,22 @@ async def test_history_chart_draws_known_values_and_gaps_for_unknown():
     app = make_app(buf)  # DCGM unavailable: the chart plots NVML GPU Util
     async with app.run_test(size=(100, 30)) as pilot:
         await settle(pilot)
+        hist = app.query_one("#history", Static)
+        assert str(hist.border_title).startswith("History, 0-100 % · last ")
+        assert str(hist.border_subtitle) == "now"
         lines = text(app, "history").splitlines()
-        assert lines[0].startswith("History, 0-100 % per chart (last ")
-        assert lines[1].startswith("GPU Util (NVML) │")
-        assert lines[2].startswith("100%            │")
-        # one known sample: a single dot column; every other bucket is unknown and blank
-        plotted = [ch for ln in lines[1:-1] for ch in ln[17:] if ch != " "]
-        assert len(plotted) == 1
-        assert lines[1].rstrip()[-1] == plotted[0]  # newest sample, top row (100 %)
-        assert lines[-1].startswith(" " * 16 + "└-") and lines[-1].endswith("now")
+        assert lines[0].startswith("● GPU Util (NVML)") and lines[0][18:22] == "100┤"
+        assert lines[1].startswith("  100%")
+        plot = [ln[PLOT_X:] for ln in lines]
+        # one known sample fills one column from the top (100 %) down to the panel's
+        # baseline; every other bucket is unknown and stays blank
+        cols = {c for p in plot for c, ch in enumerate(p) if ch != " "}
+        assert len(cols) == 1
+        (c,) = cols
+        assert c == len(plot[0]) - 1  # the newest bucket is the right edge
+        filled = [r for r, p in enumerate(plot) if p[c] != " "]
+        assert filled[0] == 0 and filled == list(range(len(filled)))
+        assert lines[len(filled) - 1][18:22] == "  0┤"  # ends on that panel's 0 tick
 
 
 async def test_history_chart_has_one_panel_per_dcgm_metric():
@@ -384,13 +392,33 @@ async def test_history_chart_has_one_panel_per_dcgm_metric():
     app = make_app(buf, c=caps(dcgm_ok=True))
     async with app.run_test(size=(120, 40)) as pilot:
         await settle(pilot)
-        lines = text(app, "history").splitlines()
-        side = [ln[:16].rstrip() for ln in lines[1:-1]]
-        for label, value in (
-            ("GPU Active (GR)", "90%"),
-            ("SM Active", "78%"),
-            ("Tensor Active", "32%"),
-            ("DRAM Active", "67%"),
-        ):
-            i = side.index(label)
-            assert side[i + 1] == value
+        assert chart_values(app) == {
+            "GPU Active (GR)": "90%",
+            "SM Active": "78%",
+            "SM Occupancy": "42%",
+            "Tensor Active": "32%",
+            "DRAM Active": "67%",
+        }
+
+
+async def test_memory_bar_uses_total_from_nvml():
+    buf = full_buffer()
+    put(buf, "gpu.mem_used", 6144.0)
+    c = caps()
+    c.gpus[0].mem_total_mib = 24576.0
+    app = make_app(buf, c)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await settle(pilot)
+        bars = text(app, "header").splitlines()[1]
+        mem = bars[bars.index("MEM[") :]
+        assert mem.endswith("6.0G/24.0G]")
+        assert mem.count("|") == round(0.25 * (len(mem) - 5))  # 25 % of the bar
+
+
+async def test_header_fits_the_terminal_from_the_first_frame():
+    app = make_app(full_buffer())
+    async with app.run_test(size=(90, 30)) as pilot:
+        await settle(pilot)
+        lines = text(app, "header").splitlines()
+        assert len(lines) == 2 and all(len(ln) <= 88 for ln in lines)
+        assert lines[0].rstrip().endswith("NVENC N/A")

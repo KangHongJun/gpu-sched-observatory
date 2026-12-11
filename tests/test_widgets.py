@@ -9,6 +9,8 @@ from gso.tui.widgets import (
     fmt_temp,
     fmt_vram,
     latest,
+    level_style,
+    meter,
     process_rows,
 )
 
@@ -144,7 +146,7 @@ def test_formatters():
     assert fmt_vram(2457.6) == "2.4G"
     assert fmt_vram(512) == "512M"
     assert fmt_vram(None) == "N/A"
-    assert fmt_temp(64.0) == "64 C"
+    assert fmt_temp(64.0) == "64°C"
     assert fmt_temp(None) == "N/A"
     assert fmt_power(178.4) == "178 W"
     assert fmt_power(None) == "N/A"
@@ -153,3 +155,42 @@ def test_formatters():
 @pytest.mark.parametrize("v", [float("nan"), float("inf"), float("-inf")])
 def test_fmt_pct_non_finite_is_na(v):
     assert fmt_pct(v) == "N/A"
+
+
+def test_braille_chart_fill_reaches_the_baseline_and_keeps_gaps():
+    # 1 cell wide, 2 high = 8 dot rows; left column 100 %, right column unknown
+    grid = braille_chart([[100.0, None]], 1, 2, fill=True)
+    left = (0x01, 0x02, 0x04, 0x40)  # every dot of the left column in a cell
+    assert [ord(ch) - 0x2800 for row in grid for ch, _ in row] == [sum(left)] * 2
+    # 0 % is the baseline dot alone (right-aligned: the right dot column), so it is
+    # not mistaken for a gap
+    (top, bottom) = braille_chart([[0.0]], 1, 2, fill=True)
+    assert top[0] == (" ", None) and ord(bottom[0][0]) - 0x2800 == 0x80
+    assert braille_chart([[None]], 1, 2, fill=True) == [[(" ", None)]] * 2
+
+
+def test_level_style_bands():
+    assert [level_style(v) for v in (0, 49.9, 50, 79.9, 80, 100)] == [
+        "green", "green", "yellow", "yellow", "red", "red",
+    ]  # fmt: skip
+    assert level_style(None) is None and level_style(float("nan")) is None
+
+
+def plain(segs):
+    return "".join(t for t, _ in segs)
+
+
+def test_meter_layout_and_colours():
+    segs = meter("GPU", 50.0, "50%", 25)
+    assert plain(segs) == "GPU[||||||||||       50%]"
+    assert len(plain(segs)) == 25
+    bar = [s for t, s in segs if t == "|"]
+    assert bar[0] == "green" and bar[-1] == "yellow"  # warmer towards the right
+    full = meter("GPU", 100.0, "", 14)
+    assert [s for t, s in full if t == "|"][-1] == "red"
+
+
+def test_meter_unknown_draws_no_bar_and_text_is_clipped():
+    assert plain(meter("MEM", None, "N/A", 12)) == "MEM[    N/A]"
+    # too long: keep the start (the used amount), never a tail that reads as usage
+    assert plain(meter("MEM", 10.0, "10.8G/24.0G", 10)) == "MEM[10.8G]"
