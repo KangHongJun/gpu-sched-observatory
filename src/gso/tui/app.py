@@ -443,10 +443,10 @@ class GsoApp(App):
             20, self.query_one("#header", Static).size.width or self.size.width - 2
         )
         t = Text(no_wrap=True, overflow="crop")
-        t.append(f" GPU {self._gpu_index} ", style=f"bold {_KEY_BAR}")
-        t.append(f" {self._gpu_name(cst)}", style="bold")
         if self._is_tegra():
             return self._tegra_header(t, cst, val, width)
+        t.append(f" GPU {self._gpu_index} ", style=f"bold {_KEY_BAR}")
+        t.append(f" {self._gpu_name(cst)}", style="bold")
         mps_text = f"MPS {mps_state}"
         if mps_state != "ON" and self._mps_host_daemon(cst):
             mps_text += " (MPS daemon on host)"
@@ -496,21 +496,22 @@ class GsoApp(App):
         tg = self._caps.tegra
         info = self._gpu_info()
         mode = (cst.power_mode if cst is not None else None) or NA
-        l4t = f"L4T {info.driver}" if info is not None and info.driver else ""
-        t.append(f"  {l4t} · power mode {mode}" if l4t else f"  power mode {mode}")
+        l4t = f"  L4T {info.driver}" if info is not None and info.driver else ""
+        name = self._gpu_name(cst)
 
         clk, clk_max = val("gpu.clock"), val("gpu.clock_max")
         clk_text = f"{NA if clk is None else f'{clk:.0f}'} / "
         clk_text += f"{NA if clk_max is None else f'{clk_max:.0f}'} MHz"
         hw = tg.hw_max_mhz if tg is not None else None
         # compare the shown numbers: the hardware max can be 1300.5 and print as 1300
+        capped = ""
         if (
             clk_max is not None
             and hw
             and clk_max < hw
             and f"{clk_max:.0f}" != f"{hw:.0f}"
         ):
-            clk_text += f" (capped {clk_max:.0f} of {hw:.0f})"
+            capped = f" (capped {clk_max:.0f} of {hw:.0f})"
         temp, tj = val("gpu.temp"), val("gpu.temp_tj")
         if temp is not None and tj is not None:
             temp_text = f"{temp:.0f} C (tj {tj:.0f})"
@@ -522,14 +523,50 @@ class GsoApp(App):
             temp_text = NA
         pw = val("gpu.power")
         rail = tg.gpu_rail.label if tg is not None and tg.gpu_rail else None
-        if pw is None:
+        rail_text = f" ({rail})" if rail else ""
+
+        badge = f" GPU {self._gpu_index} "
+
+        def parts(show_l4t: bool, name_w: int | None, show_rail: bool, show_cap: bool):
+            nm = name
+            if name_w is not None and len(nm) > name_w:
+                nm = nm[: max(0, name_w - 1)] + "…" if name_w > 0 else ""
+            left = badge + (f" {nm}" if nm else "") + (l4t if show_l4t else "")
             pow_text = NA
+            if pw is not None:
+                pow_text = f"{pw:.1f} W" + (rail_text if show_rail else "")
+            right = [
+                ("power mode ", mode),
+                ("CLK ", clk_text + (capped if show_cap else "")),
+                ("TEMP ", temp_text),
+                ("POW ", pow_text),
+            ]
+            return left, nm, right
+
+        def right_len(right) -> int:
+            return len("  ".join(k + v for k, v in right))
+
+        steps = [
+            (True, None, True, True),
+            (False, None, True, True),  # a: drop L4T
+            (False, 16, True, True),  # b: model down to 16 chars
+            (False, 16, False, True),  # c: drop the rail label
+            (False, 16, False, False),  # d: drop the capped note
+            (False, 0, False, False),  # e: model away
+        ]
+        for step in steps:
+            left, nm, right = parts(*step)
+            if len(left) + 2 + right_len(right) <= width:
+                break
         else:
-            pow_text = f"{pw:.1f} W" + (f" ({rail})" if rail else "")
-        sensors = [("CLK ", clk_text), ("TEMP ", temp_text), ("POW ", pow_text)]
-        right = "  ".join(k + v for k, v in sensors)
-        t.append(" " * max(2, width - len(t.plain) - len(right)))
-        for i, (k, v) in enumerate(sensors):
+            left, nm, right = parts(*steps[-1])
+        t.append(badge, style=f"bold {_KEY_BAR}")
+        if nm:
+            t.append(f" {nm}", style="bold")
+        if step[0] or not l4t:
+            t.append(l4t)
+        t.append(" " * max(0, width - len(left) - right_len(right)))
+        for i, (k, v) in enumerate(right):
             if i:
                 t.append("  ")
             t.append(k, style="bold cyan")

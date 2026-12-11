@@ -55,7 +55,6 @@ async def test_tegra_header(tmp_path):
     async with app.run_test(size=(200, 40)) as pilot:
         await settle(pilot)
         line1, line2 = header_plain(app)
-        print(line1, line2, text(app, "history"), sep="\n")
         assert (
             "NVIDIA Jetson AGX Orin Developer Kit" in line1 and "L4T R36.4.3" in line1
         )
@@ -135,3 +134,40 @@ async def test_server_header_unchanged():
         await settle(pilot)
         s = screen_text(app)
         assert "MEM" in s and "NVDEC" in s and "Jetson" not in s
+
+
+async def test_tegra_narrow_header_keeps_sensors(tmp_path):
+    c = tegra_caps(tmp_path)
+    app = make(c, tegra_buffer(c))
+    async with app.run_test(size=(120, 40)) as pilot:
+        await settle(pilot)
+        line1 = header_plain(app)[0]
+        print(line1)
+        for want in (
+            "power mode MODE_50W",
+            "CLK 612 / 816 MHz (capped 816 of 1300)",
+            "TEMP tj 56 C",
+            "POW 2.4 W",
+        ):
+            assert want in line1
+        assert len(line1) <= 120
+    app = make(c, tegra_buffer(c))
+    async with app.run_test(size=(80, 40)) as pilot:
+        await settle(pilot)
+        line1 = header_plain(app)[0]
+        print(line1)
+        for want in ("CLK 612 / 816 MHz", "TEMP", "POW"):
+            assert want in line1
+        assert len(line1) <= 80
+
+
+async def test_tegra_empty_buffer_renders(tmp_path):
+    c = tegra_caps(tmp_path)
+    app = make(c, RingBuffer(10), mode=None)
+    async with app.run_test(size=(200, 40)) as pilot:
+        await settle(pilot)
+        line1, line2 = header_plain(app)
+        assert "CLK N/A / N/A MHz" in line1
+        assert "TEMP N/A" in line1 and "POW N/A" in line1
+        assert "power mode N/A" in line1
+        assert "RAM" in line2
