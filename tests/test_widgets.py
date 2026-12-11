@@ -3,7 +3,7 @@ import pytest
 from gso.record import Quality, Record, Scope, unsupported
 from gso.tui.widgets import (
     ProcessRow,
-    braille_chart,
+    block_chart,
     fmt_pct,
     fmt_power,
     fmt_temp,
@@ -99,49 +99,6 @@ def chars(grid):
     return ["".join(ch for ch, _ in row) for row in grid]
 
 
-def test_braille_chart_shape_and_blank():
-    grid = braille_chart([[None] * 8], 4, 3)
-    assert len(grid) == 3 and all(len(row) == 4 for row in grid)
-    assert chars(grid) == ["    "] * 3
-    assert all(who is None for row in grid for _, who in row)
-    assert braille_chart([[50.0]], 0, 3) == [] and braille_chart([[50.0]], 3, 0) == []
-
-
-def test_braille_chart_extremes_land_on_top_and_bottom_dot_rows():
-    # one cell high, one cell wide: left column 0 -> bottom dot, right column 100 -> top dot
-    (row,) = braille_chart([[0.0, 100.0]], 1, 1)
-    ch, who = row[0]
-    bits = ord(ch) - 0x2800
-    assert bits & 0x40  # left column, bottom row
-    assert bits & 0x08  # right column, top row
-    assert who == 0
-
-
-def test_braille_chart_joins_neighbours_and_leaves_gaps_for_none():
-    # the jump from 0 to 100 is drawn as a vertical run in the second column
-    top, bottom = braille_chart([[0.0, 100.0]], 1, 2)
-    right = 0x08 | 0x10 | 0x20 | 0x80
-    assert (ord(top[0][0]) - 0x2800) & right == right
-    # the bottom dot of the run is the left column's own sample, not repeated on the right
-    assert (ord(bottom[0][0]) - 0x2800) & right == 0x08 | 0x10 | 0x20
-    assert (ord(bottom[0][0]) - 0x2800) & 0x40
-    # None breaks the line: nothing is drawn for the unknown sample
-    (row,) = braille_chart([[None, None, 50.0, None]], 2, 1)
-    assert row[0] == (" ", None) and row[1][0] != " "
-
-
-def test_braille_chart_newest_right_aligned_and_clamped():
-    (row,) = braille_chart([[100.0] * 10 + [-20.0, 500.0]], 2, 1)
-    assert row[0][0] != " "  # only the newest four samples are drawn
-    (short,) = braille_chart([[50.0]], 3, 1)
-    assert [ch == " " for ch, _ in short] == [True, True, False]
-
-
-def test_braille_chart_later_series_owns_shared_cells():
-    (row,) = braille_chart([[50.0, 50.0], [50.0, 50.0]], 1, 1)
-    assert row[0][1] == 1
-
-
 def test_formatters():
     assert fmt_vram(2457.6) == "2.4G"
     assert fmt_vram(512) == "512M"
@@ -155,18 +112,6 @@ def test_formatters():
 @pytest.mark.parametrize("v", [float("nan"), float("inf"), float("-inf")])
 def test_fmt_pct_non_finite_is_na(v):
     assert fmt_pct(v) == "N/A"
-
-
-def test_braille_chart_fill_reaches_the_baseline_and_keeps_gaps():
-    # 1 cell wide, 2 high = 8 dot rows; left column 100 %, right column unknown
-    grid = braille_chart([[100.0, None]], 1, 2, fill=True)
-    left = (0x01, 0x02, 0x04, 0x40)  # every dot of the left column in a cell
-    assert [ord(ch) - 0x2800 for row in grid for ch, _ in row] == [sum(left)] * 2
-    # 0 % is the baseline dot alone (right-aligned: the right dot column), so it is
-    # not mistaken for a gap
-    (top, bottom) = braille_chart([[0.0]], 1, 2, fill=True)
-    assert top[0] == (" ", None) and ord(bottom[0][0]) - 0x2800 == 0x80
-    assert braille_chart([[None]], 1, 2, fill=True) == [[(" ", None)]] * 2
 
 
 def test_level_style_bands():
@@ -194,3 +139,23 @@ def test_meter_unknown_draws_no_bar_and_text_is_clipped():
     assert plain(meter("MEM", None, "N/A", 12)) == "MEM[    N/A]"
     # too long: keep the start (the used amount), never a tail that reads as usage
     assert plain(meter("MEM", 10.0, "10.8G/24.0G", 10)) == "MEM[10.8G]"
+
+
+def test_block_chart_shape_and_blank():
+    assert block_chart([None] * 8, 4, 3) == ["    "] * 3
+    assert block_chart([50.0], 0, 3) == [] and block_chart([50.0], 3, 0) == []
+
+
+def test_block_chart_levels():
+    # 2 rows = 16 eighths: 100 fills both, 50 fills the bottom row, 25 half of it
+    assert block_chart([100.0, 50.0, 25.0], 3, 2) == ["█  ", "██▄"]
+
+
+def test_block_chart_zero_is_a_baseline_and_none_a_gap():
+    assert block_chart([0.0, None, 0.0], 3, 2) == ["   ", "▁ ▁"]
+    assert block_chart([float("nan")], 1, 1) == [" "]
+
+
+def test_block_chart_newest_right_aligned_and_clamped():
+    assert block_chart([100.0] * 10 + [-20.0, 500.0], 2, 1) == ["▁█"]
+    assert block_chart([50.0], 3, 1) == ["  ▄"]

@@ -381,7 +381,8 @@ async def test_history_chart_draws_known_values_and_gaps_for_unknown():
         cols = {c for p in plot for c, ch in enumerate(p) if ch != " "}
         assert len(cols) == 1
         (c,) = cols
-        assert c == len(plot[0]) - 1  # the newest bucket is the right edge
+        # one cell per 1 s bucket: the sample 1 s old sits next to the (empty) "now" cell
+        assert c == len(plot[0]) - 2 and plot[0][-1] == " "
         filled = [r for r, p in enumerate(plot) if p[c] != " "]
         assert filled[0] == 0 and filled == list(range(len(filled)))
         assert lines[len(filled) - 1][18:22] == "  0┤"  # ends on that panel's 0 tick

@@ -116,63 +116,40 @@ def meter(
     return segs
 
 
-# braille dot bits by (column 0-1, row 0-3 from the top) inside one character cell
-_DOT = ((0x01, 0x02, 0x04, 0x40), (0x08, 0x10, 0x20, 0x80))
-BRAILLE_BLANK = 0x2800
+# eighth blocks, empty to full: a known value always shows at least the lowest one
+_BLOCKS = " ▁▂▃▄▅▆▇█"
 
 
-def braille_chart(
-    series: list[list[float | None]], width: int, height: int, *, fill: bool = False
-) -> list[list[tuple[str, int | None]]]:
-    """Overlaid 0-100 line plots in braille, nvtop style.
+def block_chart(values: list[float | None], width: int, height: int) -> list[str]:
+    """A filled 0-100 area chart of solid block characters, ``height`` rows of ``width``.
 
-    Each series holds one value per dot column (two per character cell), oldest first;
-    only the newest ``2 * width`` are drawn, right-aligned. Consecutive known values are
-    joined by a vertical run so a series reads as a line; None draws nothing (a gap, never
-    0). Returns ``height`` rows of ``width`` cells as ``(char, owner)``: owner is the index
-    of the last series that set a dot in that cell (later series draw on top), None if the
-    cell is empty (char is a space). With ``fill`` every known value also sets the dots
-    below it down to the baseline (an area chart); a 0 is then the baseline row alone,
-    still distinct from a gap.
+    One value per column, oldest first; only the newest ``width`` are drawn, right-aligned.
+    Each row holds eight levels, so the chart resolves ``8 * height`` steps. A known value,
+    0 included, fills at least the lowest eighth of the bottom row (a baseline); None
+    leaves the column blank (a gap, never 0).
     """
     if width < 1 or height < 1:
         return []
-    cols, rows = 2 * width, 4 * height
-    bits = [[0] * width for _ in range(height)]
-    owner: list[list[int | None]] = [[None] * width for _ in range(height)]
-
-    def ydot(v: float) -> int:  # dot row from the top
-        if not math.isfinite(v):
-            v = 0.0
-        return rows - 1 - round(min(max(v, 0.0), 100.0) / 100.0 * (rows - 1))
-
-    for si, values in enumerate(series):
-        vals = list(values[-cols:])
-        vals = [None] * (cols - len(vals)) + vals
-        prev: int | None = None
-        for x, v in enumerate(vals):
-            if v is None:
-                prev = None
-                continue
-            y = ydot(v)
-            if fill:
-                lo, hi = y, rows - 1
-            else:
-                lo, hi = (y, y) if prev is None else (min(y, prev), max(y, prev))
-            for yy in range(lo, hi + 1):
-                if not fill and prev is not None and yy == prev and yy != y:
-                    continue  # the previous column already holds this dot
-                cy, cx = yy // 4, x // 2
-                bits[cy][cx] |= _DOT[x % 2][yy % 4]
-                owner[cy][cx] = si
-            prev = y
-    return [
-        [
-            (chr(BRAILLE_BLANK + b) if b else " ", owner[r][c])
-            for c, b in enumerate(bits[r])
-        ]
-        for r in range(height)
-    ]
+    vals = list(values[-width:])
+    vals = [None] * (width - len(vals)) + vals
+    steps = 8 * height
+    levels: list[int | None] = []
+    for v in vals:
+        if v is None or not math.isfinite(v):
+            levels.append(None)
+        else:
+            frac = min(max(v, 0.0), 100.0) / 100.0
+            levels.append(max(1, round(frac * steps)))
+    rows = []
+    for r in range(height):  # r = 0 is the top row
+        floor = (height - 1 - r) * 8  # levels below this row
+        rows.append(
+            "".join(
+                " " if lv is None else _BLOCKS[min(max(lv - floor, 0), 8)]
+                for lv in levels
+            )
+        )
+    return rows
 
 
 def fmt_vram(mib: float | None) -> str:

@@ -30,7 +30,7 @@ from gso.tui.capture_job import (
 from gso.tui.timeline_view import ConfirmCaptureScreen, capture_label, timeline_text
 from gso.tui.widgets import (
     NA,
-    braille_chart,
+    block_chart,
     fmt_pct,
     fmt_power,
     fmt_temp,
@@ -92,7 +92,7 @@ class GsoApp(App):
     #compare-view { height: 1fr; display: none; overflow-x: auto; overflow-y: auto; }
     #compare-text { width: auto; height: auto; text-wrap: nowrap; text-overflow: clip; }
     #proc-table {
-        height: auto; max-height: 14; min-height: 4; overflow: hidden;
+        height: auto; max-height: 12; min-height: 4; overflow: hidden;
         border: round #3a7a7a; border-title-style: bold; border-title-color: #87d7d7;
     }
     #history {
@@ -162,9 +162,9 @@ class GsoApp(App):
     # -- layout -----------------------------------------------------------
     def compose(self) -> ComposeResult:
         yield Static("", id="header", markup=False)
-        with Vertical(id="metrics-view"):
-            yield Static("", id="proc-table", markup=False)
+        with Vertical(id="metrics-view"):  # nvtop order: charts, then the processes
             yield Static("", id="history", markup=False)
+            yield Static("", id="proc-table", markup=False)
         yield Static("", id="timeline-view", markup=False)
         with VerticalScroll(id="compare-view"):
             yield Static(self._compare_text, id="compare-text", markup=False)
@@ -459,8 +459,8 @@ class GsoApp(App):
         plot_w = max(10, (hist.size.width or self.size.width - 4) - _AXIS_W)
         plot_h = max(2, hist.size.height or 6)
         bucket_s = self._bucket_ns / _S
-        cols = min(2 * plot_w, int(HISTORY_MAX_S / bucket_s))
-        plot_w = (cols + 1) // 2
+        cols = min(plot_w, int(HISTORY_MAX_S / bucket_s))  # one bucket per cell
+        plot_w = cols
         lines = list(_CHART_DCGM)
         if not self._caps.dcgm.available:
             lines.insert(0, _CHART_NVML)
@@ -478,14 +478,7 @@ class GsoApp(App):
             panel_h = max(2, base + (1 if i < extra else 0))
             cur = latest(recs, metric, None, now_ns=now, max_age_ns=self._max_age_ns)
             value = fmt_pct(None if cur is None else cur.value)
-            grid = braille_chart(
-                [self._series(recs, metric, now, cols)], plot_w, panel_h, fill=True
-            )
-            # the top cell of each column is the line, drawn bright; the area under it dim
-            top = [
-                next((r for r in range(len(grid)) if grid[r][c][1] is not None), None)
-                for c in range(plot_w)
-            ]
+            grid = block_chart(self._series(recs, metric, now, cols), plot_w, panel_h)
             for r, row in enumerate(grid):
                 if not first:
                     out.append("\n")
@@ -501,11 +494,7 @@ class GsoApp(App):
                     out.append(" " * _LABEL_W)
                 tick = "100┤" if r == 0 else ("  0┤" if r == panel_h - 1 else "   │")
                 out.append(tick, style="dim")
-                for c, (ch, who) in enumerate(row):
-                    if who is None:
-                        out.append(ch)
-                    else:
-                        out.append(ch, style=colour if top[c] == r else f"dim {colour}")
+                out.append(row, style=colour)
         return out
 
     def _status_text(self, cst, now: int) -> str:
