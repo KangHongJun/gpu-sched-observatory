@@ -53,6 +53,7 @@ class FakeNvml:
     """
 
     NVMLError = NVMLError
+    nvmlMemory_v2 = object()  # pynvml's version tag; identity is all that matters here
     NVMLError_NotSupported = NVMLError_NotSupported
     NVMLError_NotFound = NVMLError_NotFound
     NVMLError_Uninitialized = NVMLError_Uninitialized
@@ -77,6 +78,8 @@ class FakeNvml:
         sm_clock: float | dict = 1500,
         power_limit_mw: float | dict = 230000,
         pstate: int | dict = 8,
+        memory_v2: bool = True,
+        mem_reserved: int = 0,
     ):
         if gpus is None:
             gpus = [{}]
@@ -97,6 +100,8 @@ class FakeNvml:
         self.sm_clock = sm_clock
         self.power_limit_mw = power_limit_mw
         self.pstate = pstate
+        self.memory_v2 = memory_v2  # False: the driver rejects the v2 memory query
+        self.mem_reserved = mem_reserved
         self.calls: list[str] = []
         self.proc_util_args: list[int] = []
 
@@ -173,11 +178,19 @@ class FakeNvml:
         gpu, memory = self._per_gpu(self.util, handle)
         return SimpleNamespace(gpu=gpu, memory=memory)
 
-    def nvmlDeviceGetMemoryInfo(self, handle):
+    def nvmlDeviceGetMemoryInfo(self, handle, version=None):
+        """v1 (no version): ``used`` includes the reserved memory. v2: it does not, and
+        ``reserved`` is reported apart, like the real driver."""
         self._enter("nvmlDeviceGetMemoryInfo", handle)
         used = self._per_gpu(self.mem_used, handle)
+        free = self.mem_total - used
+        if version is None:
+            return SimpleNamespace(total=self.mem_total, used=used, free=free)
+        if version is not self.nvmlMemory_v2 or not self.memory_v2:
+            raise self.NVMLError("version mismatch")
+        reserved = self.mem_reserved
         return SimpleNamespace(
-            total=self.mem_total, used=used, free=self.mem_total - used
+            total=self.mem_total, used=used - reserved, reserved=reserved, free=free
         )
 
     def nvmlDeviceGetPowerUsage(self, handle):

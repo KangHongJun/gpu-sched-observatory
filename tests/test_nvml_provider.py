@@ -263,3 +263,17 @@ def test_proc_identity_parses_after_last_paren(tmp_path):
 
 def test_proc_identity_missing_pid(tmp_path):
     assert proc_identity(99999, proc_root=str(tmp_path)) is None
+
+
+def test_mem_used_excludes_reserved_memory_like_nvidia_smi():
+    # v2 reports driver-reserved memory apart; v1's "used" would include it
+    f = FakeNvml(mem_used=1000 * 1048576, mem_reserved=451 * 1048576)
+    assert dev(sample(f))["gpu.mem_used"].value == 549.0
+
+
+def test_mem_used_falls_back_to_v1_when_the_driver_has_no_v2():
+    f = FakeNvml(mem_used=1000 * 1048576, mem_reserved=451 * 1048576, memory_v2=False)
+    with NvmlProvider(0, nvml=f) as p:
+        first = dev(p.sample(NOW))["gpu.mem_used"].value
+        second = dev(p.sample(NOW + 1))["gpu.mem_used"].value
+    assert first == second == 1000.0  # v1 for the whole run, never a mix

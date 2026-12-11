@@ -53,8 +53,9 @@ this screenshot was rendered from the stored capture without live collection:
 - [`uv`](https://docs.astral.sh/uv/) is used in the examples below.
 - Optional, each unlocks more:
   - **DCGM** (`dcgmi` and a running host engine, for example the NVIDIA DCGM container) for
-    SM Active, SM Occupancy, Tensor Active and DRAM Active. Without it those charts are
-    empty and everything else still works. `gso dcgm start --gpus all` runs it in a
+    SM Active, SM Occupancy, Tensor Active and DRAM Active. Without it, or while it fails
+    (for example another profiler holds the GPU), those charts are empty, a GPU Util (NVML)
+    chart is shown on top, and everything else still works. `gso dcgm start --gpus all` runs it in a
     container (see [Setting up another server](#setting-up-another-server)). gso finds the GPU's DCGM id by its UUID (`dcgmi discovery -l`),
     so a container that numbers GPUs differently needs no extra option; `--dcgm-gpu-index`
     overrides the lookup.

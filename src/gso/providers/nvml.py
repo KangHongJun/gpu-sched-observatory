@@ -38,6 +38,7 @@ class NvmlProvider:
         self._handle = None
         self._uuid: str | None = None
         self._last_seen_ts = 0
+        self._mem_v2 = None  # nvmlMemory_v2 when the driver answers it, else None (v1)
 
     # -- 수명주기 -------------------------------------------------------
     def open(self) -> None:
@@ -55,6 +56,26 @@ class NvmlProvider:
             self._handle = None
             self._nvml.nvmlShutdown()
             raise
+        self._mem_v2 = self._probe_mem_v2()
+
+    def _probe_mem_v2(self):
+        """Memory info v2 counts driver-reserved memory apart from ``used`` (as nvidia-smi
+        does); v1's ``used`` includes it, about 450 MiB more on a 24 GB card. Probed once:
+        a driver or pynvml without v2 keeps v1 for the whole run, never a mix."""
+        v2 = getattr(self._nvml, "nvmlMemory_v2", None)
+        if v2 is None:
+            return None
+        try:
+            self._nvml.nvmlDeviceGetMemoryInfo(self._handle, version=v2)
+        except Exception:  # noqa: BLE001 - any failure: stay on v1
+            return None
+        return v2
+
+    def _mem_used_mib(self) -> float:
+        n, h = self._nvml, self._handle
+        if self._mem_v2 is not None:
+            return n.nvmlDeviceGetMemoryInfo(h, version=self._mem_v2).used / _MIB
+        return n.nvmlDeviceGetMemoryInfo(h).used / _MIB
 
     def close(self) -> None:
         if self._handle is None:
@@ -94,7 +115,7 @@ class NvmlProvider:
         n, h = self._nvml, self._handle
         queries: list[tuple[str, str, Callable[[], float]]] = [
             ("gpu.util", "%", lambda: n.nvmlDeviceGetUtilizationRates(h).gpu),
-            ("gpu.mem_used", "MiB", lambda: n.nvmlDeviceGetMemoryInfo(h).used / _MIB),
+            ("gpu.mem_used", "MiB", self._mem_used_mib),
             ("gpu.power", "W", lambda: n.nvmlDeviceGetPowerUsage(h) / 1000),
             (
                 "gpu.temp",
