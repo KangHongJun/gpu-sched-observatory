@@ -15,6 +15,10 @@ import shutil
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # gso.tegra imports GpuInfo from here, so only type checkers see it
+    from gso.tegra import TegraInfo
 
 DCGM_FIELD_IDS = (1001, 1002, 1003, 1004, 1005)
 RUN_TIMEOUT_S = 5
@@ -57,6 +61,8 @@ class Capabilities:
     is_root: bool
     mps_active: bool
     nvml_error: str | None = None
+    platform: str = "nvml"  # "nvml" | "tegra"
+    tegra: TegraInfo | None = None
 
 
 def parse_profile_fields(text: str) -> dict[int, bool]:
@@ -362,7 +368,25 @@ def detect(
     glob: Callable | None = None,
     is_root: Callable[[], bool] | None = None,
     mps_listing: Callable[[], bool] | None = None,
+    root: str = "/",
 ) -> Capabilities:
+    from gso import tegra  # lazy: gso.tegra imports GpuInfo from this module
+
+    if tegra.is_tegra(root):
+        info = tegra.probe(root)
+        if info is not None:
+            environ = os.environ if environ is None else environ
+            glob = glob or (lambda p: _glob.glob(p, recursive=True))
+            is_root = is_root or (lambda: os.geteuid() == 0)
+            return Capabilities(
+                gpus=[tegra.gpu_info(info)],
+                dcgm=DcgmStatus(False, "not available on Jetson", {}),
+                nsys_path=_find_nsys(environ, which, glob),
+                is_root=bool(is_root()),
+                mps_active=False,
+                platform="tegra",
+                tegra=info,
+            )
     if nvml is None:
         import pynvml as nvml  # 지연 import: 모듈 import 시 GPU를 건드리지 않는다
     cmd = list(dcgmi_cmd) if dcgmi_cmd else ["dcgmi"]

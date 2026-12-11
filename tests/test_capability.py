@@ -523,3 +523,63 @@ def test_doctor_main_docker_unavailable(monkeypatch, capsys):
 
     out = _doctor_out(monkeypatch, capsys, boom, lambda *a, **k: None)
     assert "nsys containers: docker unavailable (docker not found)" in out
+
+
+# --- Jetson (Tegra) ------------------------------------------------------
+from gso.cli import resolve_gpu
+from tests.tegra_fixtures import make_nano
+
+
+class _RaisingNvml(FakeNvml):
+    def nvmlInit(self):
+        raise AssertionError("nvmlInit must not be called on Tegra")
+
+
+def test_detect_tegra(tmp_path):
+    caps = det(nvml=_RaisingNvml(), root=str(make_nano(tmp_path)))
+    assert caps.platform == "tegra" and caps.tegra is not None
+    assert [g.index for g in caps.gpus] == [0] and caps.nvml_error is None
+    assert caps.dcgm.available is False
+    assert caps.dcgm.reason == "not available on Jetson"
+    assert caps.mps_active is False
+
+
+def test_detect_tegra_does_not_touch_nvml(tmp_path):
+    nvml = FakeNvml()
+    det(nvml=nvml, root=str(make_nano(tmp_path)))
+    assert nvml.calls == []
+
+
+def test_detect_non_tegra_uses_nvml(tmp_path):
+    caps = det(nvml=FakeNvml(), root=str(tmp_path))
+    assert caps.platform == "nvml" and caps.tegra is None
+    assert [g.index for g in caps.gpus] == [0]
+
+
+def _caps_with(indices):
+    return Capabilities(
+        gpus=[GpuInfo(i, f"GPU-{i}", "g", "1", False) for i in indices],
+        dcgm=DcgmStatus(False, "x", {}),
+        nsys_path=None,
+        is_root=False,
+        mps_active=False,
+    )
+
+
+def test_resolve_gpu_single_gpu_default():
+    assert resolve_gpu(None, _caps_with([0])) == 0
+    assert resolve_gpu(None, _caps_with([3])) == 3
+
+
+def test_resolve_gpu_many_needs_flag():
+    msg = resolve_gpu(None, _caps_with([0, 1, 2]))
+    assert isinstance(msg, str) and "--gpu" in msg and "0, 1, 2" in msg
+
+
+def test_resolve_gpu_none_found():
+    assert isinstance(resolve_gpu(None, _caps_with([])), str)
+
+
+def test_resolve_gpu_explicit_kept():
+    assert resolve_gpu(2, _caps_with([0, 1, 2])) == 2
+    assert resolve_gpu(7, _caps_with([0])) == 7

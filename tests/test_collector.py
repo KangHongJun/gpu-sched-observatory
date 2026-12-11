@@ -343,3 +343,65 @@ def test_dcgm_index_follows_the_uuid_map():
         RingBuffer(100), caps, 1, nvml_provider=FakeNvmlProvider(), dcgm_gpu_index=3
     )
     assert c._dcgm.gpu_index == 3  # an explicit --dcgm-gpu-index wins
+
+
+# --- Jetson (Tegra) ------------------------------------------------------
+def test_collector_uses_tegra_provider(tmp_path, monkeypatch):
+    import gso.providers.dcgm as dcgm_mod
+    import gso.providers.nvml as nvml_mod
+    from gso import tegra
+    from tests.tegra_fixtures import make_nano
+
+    root = str(make_nano(tmp_path))
+    info = tegra.probe(root)
+    caps = Capabilities(
+        gpus=[tegra.gpu_info(info)],
+        dcgm=DcgmStatus(False, "not available on Jetson", {}),
+        nsys_path=None,
+        is_root=False,
+        mps_active=False,
+        platform="tegra",
+        tegra=info,
+    )
+
+    def boom(*a, **k):
+        raise AssertionError("server provider built on Tegra")
+
+    monkeypatch.setattr(nvml_mod, "NvmlProvider", boom)
+    monkeypatch.setattr(dcgm_mod, "DcgmProvider", boom)
+    mps_calls = []
+    buf = RingBuffer(1000)
+    c = Collector(
+        buf,
+        caps,
+        0,
+        mps_query=lambda: mps_calls.append(1),
+        clock_ns=lambda: 1_000_000_000,
+    )
+    from gso.providers.tegra import TegraProvider
+
+    assert isinstance(c._nvml, TegraProvider)
+    c._nvml = TegraProvider(
+        info, caps.gpus[0].uuid, root=root, power_mode_query=lambda: "MAXN_SUPER"
+    )
+    c._tick()
+    recs = buf.snapshot()
+    assert recs and {r.source for r in recs if r.metric == "gpu.util"} == {"tegra"}
+    assert mps_calls == []
+    assert c.status.power_mode == "MAXN_SUPER"
+    assert c.status.nvml_error is None
+    assert c._dcgm is None
+
+
+def test_collector_tegra_error_prefix():
+    caps = make_caps()
+    caps.platform = "tegra"
+    c = Collector(
+        RingBuffer(100),
+        caps,
+        1,
+        nvml_provider=FakeNvmlProvider(fail_always=True),
+        clock_ns=lambda: 1,
+    )
+    c._tick()
+    assert c.status.nvml_error.startswith("Tegra: RuntimeError")

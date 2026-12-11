@@ -30,6 +30,7 @@ class CollectorStatus:
     nvml_error: str | None = None
     dcgm_error: str | None = None
     mps: MpsStatus | None = None
+    power_mode: str | None = None  # Jetson nvpmodel mode, copied from the provider
     last_sample_ns: int | None = None
     process_names: dict[int, str] = field(default_factory=dict)
 
@@ -77,12 +78,18 @@ class Collector:
         self._nvml = nvml_provider
         self._dcgm = None
         self._dcgm_build_error: str | None = None
+        self._tegra = caps.platform == "tegra"
         if gpu is not None:
             if self._nvml is None:
-                from gso.providers.nvml import NvmlProvider
+                if self._tegra:
+                    from gso.providers.tegra import TegraProvider
 
-                self._nvml = NvmlProvider(gpu_index)
-            if caps.dcgm.available:
+                    self._nvml = TegraProvider(caps.tegra, gpu.uuid)
+                else:
+                    from gso.providers.nvml import NvmlProvider
+
+                    self._nvml = NvmlProvider(gpu_index)
+            if caps.dcgm.available and not self._tegra:
                 self._dcgm = dcgm_provider
                 if self._dcgm is None:
                     try:
@@ -167,7 +174,7 @@ class Collector:
             try:
                 self._tick()
             except Exception as e:  # noqa: BLE001 - the loop must survive anything
-                self._set(nvml_error=_err(e))
+                self._set(nvml_error=self._prefixed(_err(e)))
             self._stop_evt.wait(self._interval_s)
 
     def _tick(self) -> None:
@@ -178,7 +185,7 @@ class Collector:
                 self._nvml_open = True
             recs = self._nvml.sample(now)
         except Exception as e:  # noqa: BLE001
-            self._set(nvml_error=_err(e))
+            self._set(nvml_error=self._prefixed(_err(e)))
         else:
             for r in recs:
                 self._buffer.push(r)
@@ -188,6 +195,8 @@ class Collector:
                 last_sample_ns=now,
                 process_names={p: self._read_name(p) for p in sorted(pids)},
             )
+            if self._tegra:
+                self._set(power_mode=getattr(self._nvml, "power_mode", None))
         if self._dcgm_error() is not None:
             for metric in _DCGM_FIELDS.values():
                 self._buffer.push(
@@ -195,7 +204,12 @@ class Collector:
                 )
         self._refresh_mps(now)
 
+    def _prefixed(self, msg: str) -> str:
+        return f"Tegra: {msg}" if self._tegra else msg
+
     def _refresh_mps(self, now: int) -> None:
+        if self._tegra:
+            return
         last = self._mps_checked_ns
         if last is not None and 0 <= now - last < MPS_REFRESH_NS:
             return

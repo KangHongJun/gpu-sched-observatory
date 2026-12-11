@@ -124,6 +124,20 @@ def live_buffer_capacity(interval_s: float, dcgm_interval_ms: int) -> int:
     return nvml_ticks * (6 + 8 * 3) + dcgm_ticks * 5
 
 
+def resolve_gpu(args_gpu: int | None, caps) -> int | str:
+    """The GPU index to watch, or a usage-error message. --gpu is optional when exactly
+    one GPU is found (always the case on a Jetson)."""
+    if args_gpu is not None:
+        return args_gpu
+    indices = [g.index for g in caps.gpus]
+    if len(indices) == 1:
+        return indices[0]
+    if not indices:
+        detail = f": {caps.nvml_error}" if caps.nvml_error else ""
+        return f"no GPU found{detail}"
+    return f"several GPUs found ({', '.join(map(str, indices))}); choose one with --gpu"
+
+
 def build_collection(args):
     """Detect, create the buffer and the (not started) collector. No Textual import."""
     from gso.buffer import RingBuffer
@@ -133,6 +147,11 @@ def build_collection(args):
     caps = detect(
         dcgmi_cmd=dcgmi_cmd, dcgm_gpu_index=args.dcgm_gpu_index, gpu_index=args.gpu
     )
+    resolved = resolve_gpu(args.gpu, caps)
+    if isinstance(resolved, str):
+        print(f"gso: {resolved}", file=sys.stderr)
+        raise SystemExit(2)
+    args.gpu = resolved
     if caps.dcgm.warning:
         print(f"gso: warning: {caps.dcgm.warning}", file=sys.stderr)
     buffer = RingBuffer(live_buffer_capacity(args.interval, args.dcgm_interval_ms))
@@ -350,7 +369,12 @@ def build_parser() -> argparse.ArgumentParser:
         "  3    I/O error while writing (data kept in PATH.partial)\n"
         "  130  interrupted (Ctrl-C or SIGTERM; collected records are still written)",
     )
-    live.add_argument("--gpu", type=int, required=True, help="GPU index to watch")
+    live.add_argument(
+        "--gpu",
+        type=int,
+        default=None,
+        help="GPU index to watch (optional when only one GPU is found)",
+    )
     live.add_argument(
         "--interval",
         type=_interval,
