@@ -10,16 +10,21 @@ from __future__ import annotations
 import glob
 import importlib.resources
 import os
+import shlex
 import shutil
 import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from gso.counters import ROOT_COPY, built_path
+from gso.cli_dcgm import DOCKER_TIMEOUT_S, _docker, _gpus_value
+from gso.counters import CONTAINER, ROOT_COPY, built_path
 
 HEADER = "cupti_pmsampling.h"
 DEFAULT_CUDA_HOME = "/usr/local/cuda"
+IMAGE = "nvcr.io/nvidia/cuda:12.8.1-devel-ubuntu24.04"
+CONTAINER_SRC = "/opt/gso/pmsample.cpp"
+CONTAINER_BIN = "/usr/local/bin/gso-pmsample"
 
 # Relative to CUDA_HOME, in order: toolkit, extras/CUPTI, cross targets, pip wheel layout.
 _INCLUDE_DIRS = ("include", "extras/CUPTI/include", "targets/*/include")
@@ -40,7 +45,7 @@ def add_parser(sub) -> None:
         description=(
             "Build gso-pmsample, the small helper that reads GPU-wide activity counters "
             "with CUPTI PM sampling (CUDA 12.6 or newer). start/stop/status manage the "
-            "server container (not implemented yet)."
+            "the server container (untested on hardware); not for Jetson."
         ),
     )
     p.add_argument("action", choices=("build", "start", "stop", "status"))
@@ -54,6 +59,15 @@ def add_parser(sub) -> None:
         default=None,
         help="where to write the helper (default $XDG_DATA_HOME/gso/bin/gso-pmsample, "
         "i.e. ~/.local/share/gso/bin/gso-pmsample)",
+    )
+    p.add_argument(
+        "--gpus",
+        default=None,
+        help='start: GPUs the container may see, as for docker --gpus: "all" or host '
+        'indexes like "2" or "0,2". Required when the container has to be created.',
+    )
+    p.add_argument(
+        "--image", default=IMAGE, help=f"start: CUDA image (default {IMAGE})"
     )
 
 
@@ -153,9 +167,117 @@ def main_build(
     return 0
 
 
-def run(args) -> int:
+def container_build_cmd() -> str:
+    cuda = DEFAULT_CUDA_HOME
+    argv = build_argv(
+        CONTAINER_SRC, CONTAINER_BIN, cuda, f"{cuda}/include", f"{cuda}/lib64", True
+    )
+    return shlex.join(argv)
+
+
+def _state(name: str, run: Callable) -> str | None:
+    r = run(
+        ["docker", "inspect", "-f", "{{.State.Running}}", name],
+        capture_output=True,
+        text=True,
+        timeout=DOCKER_TIMEOUT_S,
+        check=False,
+    )
+    if r.returncode != 0:
+        return None
+    return "running" if r.stdout.strip() == "true" else "stopped"
+
+
+def _build_in_container(name: str, run: Callable, err) -> bool:
+    cmd = ["docker", "exec", name, "sh", "-c", container_build_cmd()]
+    r = run(cmd, capture_output=True, text=True, timeout=600, check=False)
+    if r.returncode != 0:
+        lines = (r.stderr or r.stdout or "").strip().splitlines()
+        print(
+            f"gso: building gso-pmsample in {name} failed: "
+            f"{lines[-1] if lines else 'no output'}",
+            file=err,
+        )
+        return False
+    return True
+
+
+def run_container(
+    args, *, run: Callable = subprocess.run, out=None, err=None, is_tegra=None
+) -> int:
+    out = out or sys.stdout
+    err = err or sys.stderr
+    if is_tegra is None:
+        from gso.tegra import is_tegra
+    if is_tegra():
+        print(
+            "gso: gso cupti start/stop/status manage a server container and do not "
+            'apply on Jetson; use "gso cupti build" instead',
+            file=err,
+        )
+        return 1
+    name = CONTAINER
+    try:
+        state = _state(name, run)
+    except FileNotFoundError:
+        print("gso: docker not found in PATH", file=err)
+        return 1
+
+    if args.action == "status":
+        print(f"{name}: {state or 'not created'}", file=out)
+        return 0
+
+    if args.action == "stop":
+        if state != "running":
+            print(f"{name}: {state or 'not created'}, nothing to stop", file=out)
+            return 0
+        if not _docker(["docker", "stop", name], run, err):
+            return 1
+        print(f"{name}: stopped", file=out)
+        return 0
+
+    # start
+    if state == "running":
+        print(f"{name}: already running", file=out)
+        return 0
+    if state == "stopped":
+        if args.gpus:
+            print(
+                f"gso: note: {name} already exists, --gpus is ignored; "
+                f"remove it with `docker rm {name}` to change the GPUs",
+                file=err,
+            )
+        if not _docker(["docker", "start", name], run, err):
+            return 1
+    else:
+        if not args.gpus:
+            print(
+                f'gso: {name} does not exist yet; pass --gpus ("all", or host indexes '
+                'like "2" or "0,2")',
+                file=err,
+            )
+            return 2
+        cmd = [
+            "docker", "run", "-d", "--name", name,
+            "--gpus", _gpus_value(args.gpus),
+            "--cap-add", "SYS_ADMIN",
+            "-v", f"{source_path()}:{CONTAINER_SRC}:ro",
+            args.image, "sleep", "infinity",
+        ]  # fmt: skip
+        if not _docker(cmd, run, err):
+            return 1
+    if not _build_in_container(name, run, err):
+        return 1
+    print(
+        f"{name}: running; gso live/doctor will use it with --counters cupti", file=out
+    )
+    return 0
+
+
+def run(
+    args, *, run: Callable = subprocess.run, out=None, err=None, is_tegra=None
+) -> int:
     if args.action == "build":
         cuda_home = args.cuda_home or os.environ.get("CUDA_HOME") or DEFAULT_CUDA_HOME
         return main_build(cuda_home=cuda_home, out=args.out or built_path())
-    print(f"gso: cupti {args.action}: not implemented yet", file=sys.stderr)
-    return 2
+    return run_container(args, run=run, out=out, err=err, is_tegra=is_tegra)

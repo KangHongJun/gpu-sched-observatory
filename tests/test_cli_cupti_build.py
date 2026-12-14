@@ -1,7 +1,5 @@
 from types import SimpleNamespace
 
-import pytest
-
 from gso import cli, cli_cupti
 from gso.counters import ROOT_COPY
 
@@ -160,9 +158,3 @@ def test_parser_default_cuda_home(monkeypatch):
     )
     cli.main(["cupti", "build", "--out", "/x/p"])
     assert seen == {"c": "/usr/local/cuda"}
-
-
-@pytest.mark.parametrize("action", ["start", "stop", "status"])
-def test_placeholders(action, capsys):
-    assert cli.main(["cupti", action]) == 2
-    assert "not implemented yet" in capsys.readouterr().err
