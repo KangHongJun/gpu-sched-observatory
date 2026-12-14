@@ -26,6 +26,7 @@ import time
 from collections.abc import Mapping, Sequence
 
 from gso.buffer import RingBuffer
+from gso.providers import _child
 from gso.record import Quality, Record, Scope, unsupported
 
 FIELDS: dict[int, str] = {
@@ -192,24 +193,6 @@ class DcgmProvider:
                 )
             self._buffer.push(rec)
 
-    @staticmethod
-    def _reap(proc) -> None:
-        """Terminate (then kill) and wait for a child, close its pipe. Never raises."""
-        try:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=0.5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=1)
-        except (OSError, subprocess.TimeoutExpired):
-            pass  # already gone, or unkillable: nothing more we can do
-        try:
-            proc.stdout.close()
-        except (OSError, ValueError, AttributeError):
-            pass
-
     def _fail(self, msg: str) -> None:
         self.failures += 1
         self.last_failure = msg
@@ -238,7 +221,7 @@ class DcgmProvider:
         except Exception as e:  # noqa: BLE001 - reader must never die silently
             if not self._stop.is_set():
                 self.error = f"{type(e).__name__}: {e}"
-            self._reap(proc if proc is not None else self._proc)
+            _child.reap(proc if proc is not None else self._proc)
 
     def _consume(self, proc) -> bool:
         """Read one child to its end. True if it exited cleanly after streaming rows."""
@@ -265,7 +248,7 @@ class DcgmProvider:
             rc = proc.wait(timeout=2)
         except (subprocess.TimeoutExpired, OSError):
             rc = proc.poll()
-        self._reap(proc)
+        _child.reap(proc)
         if self._stop.is_set():
             return False
         if rc == 0 and rows > 0:
@@ -284,8 +267,8 @@ class DcgmProvider:
             self._stop.set()
             proc, thread = self._proc, self._thread
         if proc is not None:
-            self._reap(proc)
+            _child.reap(proc)
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=2)
         if proc is not None:
-            self._reap(proc)
+            _child.reap(proc)

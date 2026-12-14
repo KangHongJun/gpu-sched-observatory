@@ -153,3 +153,17 @@ def test_resolve_server_no_container():
     )
     assert cmd is None
     assert reason == 'gso-cupti container not running (run "gso cupti start --gpus N")'
+
+
+def test_explain_failure_messages():
+    from gso.counters import explain_failure
+
+    assert explain_failure(3, "") == "no permission for GPU counters (needs root)"
+    assert explain_failure(4, "x") == (
+        "PM sampling not available (needs CUDA 12.6+ and a Turing or newer GPU)"
+    )
+    sudo = 'needs sudo — run "sudo -v" first, or add a sudoers rule (gso doctor)'
+    assert explain_failure(1, "sudo: a password is required") == sudo
+    assert explain_failure(3, "sudo: a password is required") == sudo
+    assert explain_failure(2, "boom\nlast") == "gso-pmsample exited with code 2: last"
+    assert explain_failure(None, "") == "gso-pmsample exited with code None"

@@ -136,3 +136,16 @@ def resolve_pmsample_cmd(
             "gso-pmsample",
         ], f"container {CONTAINER}"
     return None, f'{CONTAINER} container not running (run "gso cupti start --gpus N")'
+
+
+def explain_failure(rc: int | None, tail: str) -> str:
+    """Human-readable reason for a failed gso-pmsample run (``tail`` is its last output)."""
+    if "a password is required" in tail:
+        return 'needs sudo — run "sudo -v" first, or add a sudoers rule (gso doctor)'
+    if rc == EXIT_NO_PERMISSION:
+        return "no permission for GPU counters (needs root)"
+    if rc == EXIT_NO_PM_SAMPLING:
+        return "PM sampling not available (needs CUDA 12.6+ and a Turing or newer GPU)"
+    last = tail.strip().splitlines()[-1] if tail.strip() else ""
+    msg = f"gso-pmsample exited with code {rc}"
+    return f"{msg}: {last}" if last else msg
