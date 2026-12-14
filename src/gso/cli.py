@@ -57,6 +57,8 @@ def format_doctor(
     dcgmi: tuple[str, str] | None = None,
     containers: tuple[list, list] | str | None = None,
     power_mode: str | None = None,
+    counters=None,
+    probe=None,
 ) -> str:
     """``containers``: None = not checked; str = the docker error; else
     ``([(container, state text or None), ...], [(docker name, skip reason), ...])``."""
@@ -113,7 +115,36 @@ def format_doctor(
             )
         for name, why in skipped:
             lines.append(f"nsys container {name}: skipped ({why})")
+    if counters is not None and (
+        caps.platform == "tegra" or counters.source == "cupti"
+    ):
+        lines.extend(_counters_doctor_lines(caps, counters, probe))
     return "\n".join(lines)
+
+
+def _counters_doctor_lines(caps, counters, probe) -> list[str]:
+    if counters.source == "cupti":
+        lines = [f"counters: cupti ({counters.cmd_source})"]
+        lines.append(f"  gso-pmsample command: {shlex.join(counters.cmd)}")
+        if probe is not None:
+            if probe.ok and probe.header is not None:
+                h = probe.header
+                kinds = [k for k in h.fields if k not in h.dropped]
+                lines.append(
+                    f"  test run: chip {h.chip}, trigger {h.trigger}, "
+                    f"kinds {' '.join(kinds)}"
+                )
+                for kind, why in h.dropped.items():
+                    lines.append(f"  dropped {kind}: {why}")
+            else:
+                lines.append(f"  test run failed: {probe.error}")
+    else:
+        lines = [f"counters: none - {counters.reason}"]
+    if caps.platform == "tegra":
+        lines.append(
+            '  sudoers (unattended runs): install a root-owned copy, see "gso cupti build"'
+        )
+    return lines
 
 
 def _positive_float(text: str) -> float:
@@ -620,12 +651,28 @@ def main(
             from gso.tegra import query_power_mode
 
             power_mode = query_power_mode()
+        from gso.capability import effective_counters
+
+        caps.counters = select_counters(caps, args.counters, args.pmsample_cmd)
+        counters = effective_counters(caps)
+        probe = None
+        if counters.source == "cupti" and caps.gpus:
+            from gso.counters import probe_counters
+
+            if caps.platform == "tegra":
+                probe = probe_counters(counters.cmd, device=0, uuid=None)
+            else:
+                probe = probe_counters(
+                    counters.cmd, device=None, uuid=caps.gpus[0].uuid
+                )
         print(
             format_doctor(
                 caps,
                 dcgmi=(shlex.join(dcgmi_cmd), source),
                 containers=_doctor_containers(),
                 power_mode=power_mode,
+                counters=counters,
+                probe=probe,
             )
         )
     if args.command == "dcgm":

@@ -149,3 +149,52 @@ def explain_failure(rc: int | None, tail: str) -> str:
     last = tail.strip().splitlines()[-1] if tail.strip() else ""
     msg = f"gso-pmsample exited with code {rc}"
     return f"{msg}: {last}" if last else msg
+
+
+@dataclass
+class CounterProbe:
+    ok: bool
+    header: Header | None
+    rows: int
+    error: str | None
+
+
+def probe_counters(
+    cmd: list[str],
+    *,
+    device: int | None,
+    uuid: str | None,
+    run=subprocess.run,
+    timeout_s: float = 20,
+) -> CounterProbe:
+    """Run gso-pmsample for two seconds and report whether it produced counter rows."""
+    target = ["--device", str(device)] if uuid is None else ["--uuid", uuid]
+    argv = [*cmd, *target, "--interval-ms", "1000", "--seconds", "2"]
+    try:
+        res = run(
+            argv,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+        )
+    except subprocess.TimeoutExpired:
+        return CounterProbe(False, None, 0, "gso-pmsample test run timed out")
+    except OSError as e:
+        return CounterProbe(False, None, 0, f"failed to start gso-pmsample: {e}")
+    header = Header()
+    rows = 0
+    tail = ""
+    text = f"{res.stdout or ''}\n{res.stderr or ''}"
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        if parse_header_line(line, header):
+            continue
+        if parse_row(line, header.fields) is not None:
+            rows += 1
+            continue
+        tail = line
+    if res.returncode == 0 and rows > 0:
+        return CounterProbe(True, header, rows, None)
+    return CounterProbe(False, header, rows, explain_failure(res.returncode, tail))
