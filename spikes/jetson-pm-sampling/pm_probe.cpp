@@ -75,6 +75,14 @@ std::string now_hms() {
     return buf;
 }
 
+// hwBufferAppendMode exists only in newer CUPTI (absent in CUDA 12.6); set it when present.
+template <typename P>
+auto set_keep_latest(P& p, int) -> decltype(p.hwBufferAppendMode, void()) {
+    p.hwBufferAppendMode = static_cast<decltype(p.hwBufferAppendMode)>(1);  // KEEP_LATEST
+}
+template <typename P>
+void set_keep_latest(P&, long) {}
+
 CUpti_Profiler_Host_Object* host_init(const char* chip, const uint8_t* avail) {
     CUpti_Profiler_Host_Initialize_Params p = {CUpti_Profiler_Host_Initialize_Params_STRUCT_SIZE};
     p.profilerType = CUPTI_PROFILER_TYPE_PM_SAMPLING;
@@ -237,7 +245,7 @@ int main(int argc, char** argv) {
     sc.hardwareBufferSize = 32ull * 1024 * 1024;
     sc.samplingInterval = kIntervalNs;
     sc.triggerMode = CUPTI_PM_SAMPLING_TRIGGER_MODE_GPU_TIME_INTERVAL;
-    sc.hwBufferAppendMode = CUPTI_PM_SAMPLING_HARDWARE_BUFFER_APPEND_MODE_KEEP_LATEST;
+    set_keep_latest(sc, 0);  // only where this CUPTI has the field (not in 12.6)
     if (cuptiPmSamplingSetConfig(&sc) == CUPTI_SUCCESS) {
         std::printf("trigger: GPU time, every 100 ms\n");
     } else {
