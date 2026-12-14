@@ -7,7 +7,8 @@
 //   # dropped <kind>: <reason>          (zero or more)
 //   GPU <n> <v> ...                     (one per --interval-ms; % with one decimal, or N/A)
 // Exit codes: 0 ok, 1 other error, 3 no permission for counters, 4 PM sampling not available.
-// Stops cleanly on SIGINT, SIGTERM, end of stdin, and after --seconds.
+// Stops cleanly on SIGINT and SIGTERM; with --seconds N > 0 after N seconds, with --seconds 0
+// (open-ended) also at end of stdin, so it ends when its reader goes away.
 //
 // Usage: gso-pmsample [--device N | --uuid GPU-...] [--interval-ms N] [--metrics k1,k2]
 //                     [--seconds N] [--list]
@@ -268,6 +269,7 @@ struct Args {
 const char kUsage[] =
     "usage: gso-pmsample [--device N | --uuid GPU-...] [--interval-ms N (>=100, default 1000)]\n"
     "                    [--metrics k1,k2] [--seconds N (0 = until stopped)] [--list]\n"
+    "--seconds 0 also stops at end of stdin; --seconds N > 0 ignores stdin\n"
     "kinds: gr_active sm_active sm_occupancy tensor_active dram_active\n";
 
 bool parse_long(const char* s, long* out) {
@@ -396,7 +398,8 @@ int pick_device(const Args& a) {
     return -1;
 }
 
-// Blocks on stdin; its end (the reader went away) stops the run.
+// Blocks on stdin; its end (the reader went away) stops the run. Open-ended runs only:
+// bounded runs (--seconds N > 0) may have stdin on /dev/null.
 void stdin_watch() {
     char buf[256];
     for (;;) {
@@ -601,7 +604,7 @@ int main(int argc, char** argv) {
     std::fputs(head.c_str(), stdout);
     if (std::fflush(stdout) != 0) return kExitOk;  // nobody is reading
 
-    std::thread(stdin_watch).detach();
+    if (args.seconds == 0) std::thread(stdin_watch).detach();
 
     using clock = std::chrono::steady_clock;
     const auto interval = std::chrono::milliseconds(args.interval_ms);
