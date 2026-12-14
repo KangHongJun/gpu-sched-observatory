@@ -235,7 +235,13 @@ gso live                  # --counters auto uses CUPTI on a Jetson
   ```bash
   sudo install -o root -g root -m 755 ~/.local/share/gso/bin/gso-pmsample /usr/local/bin/gso-pmsample
   echo "$USER ALL=(root) NOPASSWD: /usr/local/bin/gso-pmsample" | sudo tee /etc/sudoers.d/gso-pmsample
+  sudo visudo -cf /etc/sudoers.d/gso-pmsample
   ```
+
+  After rebuilding, re-run the install line: gso prefers `/usr/local/bin/gso-pmsample`.
+  The binary loads libcupti from the CUDA lib dir, so `gso cupti build` prints these lines
+  only when that directory and its parents are root-owned and not group/world-writable;
+  otherwise use `sudo -v` per terminal instead of a NOPASSWD rule.
 
   Never allow a path that your user can write (such as the built binary under
   `~/.local`): anyone who can replace it gets root.

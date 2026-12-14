@@ -118,7 +118,12 @@ def resolve_pmsample_cmd(
         return shlex.split(env[CMD_ENV]), CMD_ENV
     if platform == "tegra":
         try:
-            root_owned = isfile(ROOT_COPY) and stat(ROOT_COPY).st_uid == 0
+            st = stat(ROOT_COPY) if isfile(ROOT_COPY) else None
+            root_owned = (
+                st is not None
+                and st.st_uid == 0
+                and not getattr(st, "st_mode", 0) & 0o022
+            )
         except OSError:
             root_owned = False
         if root_owned:
@@ -157,6 +162,7 @@ class CounterProbe:
     header: Header | None
     rows: int
     error: str | None
+    gpu_index: int | None = None
 
 
 def probe_counters(
@@ -166,6 +172,7 @@ def probe_counters(
     uuid: str | None,
     run=subprocess.run,
     timeout_s: float = 20,
+    environ=None,
 ) -> CounterProbe:
     """Run gso-pmsample for two seconds and report whether it produced counter rows."""
     target = ["--device", str(device)] if uuid is None else ["--uuid", uuid]
@@ -177,6 +184,7 @@ def probe_counters(
             capture_output=True,
             text=True,
             timeout=timeout_s,
+            env={**(os.environ if environ is None else environ), "LC_ALL": "C"},
         )
     except subprocess.TimeoutExpired:
         return CounterProbe(False, None, 0, "gso-pmsample test run timed out")

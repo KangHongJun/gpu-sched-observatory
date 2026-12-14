@@ -228,3 +228,50 @@ def test_report_both_keeps_dcgm_and_none_is_dash(tmp_path):
     assert r["active"]["means"]["dcgm.sm_active"] == 40.0
     r, info = _report(tmp_path, [_rec(t, "gpu.util", 5.0, "nvml") for t in range(3)])
     assert r["counters"] == "-" and "counters: -" in to_text(r, info)
+
+
+def test_probe_forces_c_locale():
+    run = FakeRun(0, HEADER + ROWS)
+    probe_counters(CMD, device=0, uuid=None, run=run, environ={"LANG": "ko_KR"})
+    env = run.calls[0][1]["env"]
+    assert env["LC_ALL"] == "C" and env["LANG"] == "ko_KR"
+
+
+def _gpu(i):
+    return GpuInfo(i, f"GPU-{i}", "n", "d", False)
+
+
+def _server_caps(*idx):
+    return SimpleNamespace(platform="nvml", gpus=[_gpu(i) for i in idx])
+
+
+def test_doctor_probe_tries_each_gpu_until_ok():
+    ok = CounterProbe(True, Header(), 2, None)
+    seen = []
+
+    def fn(cmd, *, device, uuid):
+        seen.append(uuid)
+        return ok if uuid == "GPU-2" else CounterProbe(False, None, 0, f"no {uuid}")
+
+    p = cli._doctor_probe(_server_caps(0, 1, 2, 3), SimpleNamespace(cmd=CMD), fn)
+    assert seen == ["GPU-0", "GPU-1", "GPU-2"] and p.ok and p.gpu_index == 2
+
+
+def test_doctor_probe_all_fail_reports_first():
+    def fn(cmd, *, device, uuid):
+        return CounterProbe(False, None, 0, f"no {uuid}")
+
+    p = cli._doctor_probe(_server_caps(0, 1), SimpleNamespace(cmd=CMD), fn)
+    assert not p.ok and p.error == "no GPU-0" and p.gpu_index == 0
+
+
+def test_doctor_probe_jetson_uses_device_zero():
+    calls = []
+
+    def fn(cmd, *, device, uuid):
+        calls.append((device, uuid))
+        return CounterProbe(True, Header(), 1, None)
+
+    caps = SimpleNamespace(platform="tegra", gpus=[_gpu(0)])
+    cli._doctor_probe(caps, SimpleNamespace(cmd=CMD), fn)
+    assert calls == [(0, None)]

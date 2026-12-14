@@ -705,6 +705,15 @@ class GsoApp(App):
             for k in ("gr_active", "sm_active", "tensor_active", fourth)
         ]
 
+    def _cupti_idle(self, recs: list[Record], cst, now: int) -> bool:
+        """Jetson, cupti selected, collector reports an error and no recent cupti.* record."""
+        if not self._is_tegra() or cst is None or not cst.counters_error:
+            return False
+        return not any(
+            latest(recs, m, None, now_ns=now, max_age_ns=self._max_age_ns) is not None
+            for m in CUPTI_METRIC.values()
+        )
+
     def _history_text(self, recs: list[Record], now: int) -> Text:
         """One small 0-100 % chart per metric, stacked (small multiples): the DCGM lines
         sit close together under load, so overlaid lines would hide each other. The span
@@ -718,7 +727,10 @@ class GsoApp(App):
         source = effective_counters(self._caps).source
         lines = self._counter_charts(recs, source, now)
         cst = self._cstatus()
-        if source == "cupti":
+        if source == "cupti" and self._cupti_idle(recs, cst, now):
+            # Jetson without a running collector: keep today's charts, status shows why
+            lines = list(_CHART_TEGRA)
+        elif source == "cupti":
             lines.insert(0, _CHART_LOAD if self._is_tegra() else _CHART_NVML)
         elif source == "none":
             lines = list(_CHART_TEGRA) if self._is_tegra() else [_CHART_NVML]

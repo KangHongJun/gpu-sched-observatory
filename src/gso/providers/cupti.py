@@ -10,6 +10,7 @@ sampling, sudo password) wait ``retry_max_s`` since retrying sooner cannot help.
 from __future__ import annotations
 
 import collections
+import os
 import subprocess
 import threading
 import time
@@ -52,6 +53,7 @@ class CuptiProvider:
         clock_ns=time.time_ns,
         retry_min_s: float = 1.0,
         retry_max_s: float = 30.0,
+        environ=None,
     ) -> None:
         if not 0 < retry_min_s <= retry_max_s:
             raise ValueError(
@@ -64,6 +66,7 @@ class CuptiProvider:
         self._uuid = uuid
         self._interval_ms = interval_ms
         self._popen = popen
+        self._environ = environ
         self._clock_ns = clock_ns
         self._retry_min_s = retry_min_s
         self._retry_max_s = retry_max_s
@@ -113,6 +116,10 @@ class CuptiProvider:
                 bufsize=1,
                 encoding="utf-8",
                 errors="replace",
+                env={
+                    **(os.environ if self._environ is None else self._environ),
+                    "LC_ALL": "C",
+                },
             )
         except OSError as e:
             self.error = f"failed to start gso-pmsample: {e}"

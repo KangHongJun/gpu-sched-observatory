@@ -22,6 +22,13 @@ $GSO cupti build 2>&1 | tee -a "$LOGS"
 [ "${PIPESTATUS[0]}" -eq 0 ] || echo "WARNING: gso cupti build failed; the CUPTI check below will likely fail"
 echo
 
+echo "== helper without sudo (expect 3 = no permission) =="
+"$HOME/.local/share/gso/bin/gso-pmsample" --device 0 --seconds 2 >/dev/null 2>&1
+rc=$?
+echo "gso-pmsample exit code: $rc (expect 3 (no permission))"
+[ "$rc" -eq 4 ] && echo "WARNING: exit 4 means PM sampling is not available on this board/CUDA"
+echo
+
 echo "== sudo -v (for the CUPTI helper) =="
 sudo -v || echo "WARNING: sudo -v failed; the CUPTI helper may not be allowed to run"
 echo
@@ -108,6 +115,7 @@ try:
                 vals[r.get("metric")].append(r["value"])
 except OSError as e:
     print("cannot read export:", e)
+    print(f"cupti check: FAIL (cannot read export: {e})")
     sys.exit(0)
 for (src, metric), n in sorted(counts.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1]))):
     print(f"{src}\t{metric}\t{n}")

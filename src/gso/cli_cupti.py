@@ -113,7 +113,31 @@ def build_argv(
     return argv
 
 
-def root_copy_hint(out: str) -> list[str]:
+def lib_dir_trusted(lib: str, stat: Callable = os.stat) -> bool:
+    """True when ``lib`` and every parent up to ``/`` is root-owned and not group/world-writable."""
+    d = os.path.abspath(lib)
+    while True:
+        try:
+            st = stat(d)
+        except OSError:
+            return False
+        if st.st_uid != 0 or st.st_mode & 0o022:
+            return False
+        parent = os.path.dirname(d)
+        if parent == d:
+            return True
+        d = parent
+
+
+def root_copy_hint(out: str, lib_trusted: bool = True) -> list[str]:
+    if not lib_trusted:
+        return [
+            (
+                "warning: the CUDA lib dir is user-writable, so a NOPASSWD sudoers rule "
+                "would be unsafe (a root copy would load libcupti from it);"
+            ),
+            "use `sudo -v` in each terminal that runs gso instead.",
+        ]
     return [
         "for long or unattended runs, install a root-owned copy and allow it in sudoers:",
         f"  sudo install -o root -g root -m 755 {out} {ROOT_COPY}",
@@ -121,6 +145,8 @@ def root_copy_hint(out: str) -> list[str]:
             f'  echo "$USER ALL=(root) NOPASSWD: {ROOT_COPY}" '
             "| sudo tee /etc/sudoers.d/gso-pmsample"
         ),
+        "  sudo visudo -cf /etc/sudoers.d/gso-pmsample",
+        "after rebuilding, re-run the install line: gso prefers /usr/local/bin/gso-pmsample",
     ]
 
 
@@ -129,6 +155,7 @@ def main_build(
     out: str,
     run: Callable = subprocess.run,
     which: Callable = shutil.which,
+    stat: Callable = os.stat,
 ) -> int:
     inc = _find_include(cuda_home)
     if inc is None:
@@ -162,7 +189,7 @@ def main_build(
         print(f"gso: g++ failed (exit {r.returncode})", file=sys.stderr)
         return 1
     print(f"built {out}")
-    for line in root_copy_hint(out):
+    for line in root_copy_hint(out, lib_dir_trusted(lib, stat)):
         print(line)
     return 0
 

@@ -122,6 +122,22 @@ def format_doctor(
     return "\n".join(lines)
 
 
+def _doctor_probe(caps, counters, probe_fn):
+    """Test-run the helper. Jetson: device 0. Servers: each GPU in order, first ok wins
+    (a container started with ``--gpus N`` sees only some GPUs); else the first failure."""
+    if caps.platform == "tegra":
+        return probe_fn(counters.cmd, device=0, uuid=None)
+    first = None
+    for g in caps.gpus:
+        p = probe_fn(counters.cmd, device=None, uuid=g.uuid)
+        p.gpu_index = g.index
+        if p.ok:
+            return p
+        if first is None:
+            first = p
+    return first
+
+
 def _counters_doctor_lines(caps, counters, probe) -> list[str]:
     if counters.source == "cupti":
         lines = [f"counters: cupti ({counters.cmd_source})"]
@@ -130,8 +146,9 @@ def _counters_doctor_lines(caps, counters, probe) -> list[str]:
             if probe.ok and probe.header is not None:
                 h = probe.header
                 kinds = [k for k in h.fields if k not in h.dropped]
+                gpu = f"GPU {probe.gpu_index}, " if probe.gpu_index is not None else ""
                 lines.append(
-                    f"  test run: chip {h.chip}, trigger {h.trigger}, "
+                    f"  test run: {gpu}chip {h.chip}, trigger {h.trigger}, "
                     f"kinds {' '.join(kinds)}"
                 )
                 for kind, why in h.dropped.items():
@@ -659,12 +676,7 @@ def main(
         if counters.source == "cupti" and caps.gpus:
             from gso.counters import probe_counters
 
-            if caps.platform == "tegra":
-                probe = probe_counters(counters.cmd, device=0, uuid=None)
-            else:
-                probe = probe_counters(
-                    counters.cmd, device=None, uuid=caps.gpus[0].uuid
-                )
+            probe = _doctor_probe(caps, counters, probe_counters)
         print(
             format_doctor(
                 caps,

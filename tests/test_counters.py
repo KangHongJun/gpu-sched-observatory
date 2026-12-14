@@ -167,3 +167,15 @@ def test_explain_failure_messages():
     assert explain_failure(3, "sudo: a password is required") == sudo
     assert explain_failure(2, "boom\nlast") == "gso-pmsample exited with code 2: last"
     assert explain_failure(None, "") == "gso-pmsample exited with code None"
+
+
+def test_resolve_tegra_ignores_group_writable_root_copy():
+    env = {"HOME": "/h"}
+    cmd, _ = resolve_pmsample_cmd(
+        None,
+        platform="tegra",
+        environ=env,
+        isfile=lambda p: True,
+        stat=lambda p: SimpleNamespace(st_uid=0, st_mode=0o100775),
+    )
+    assert cmd == ["sudo", "-n", built_path(env)]

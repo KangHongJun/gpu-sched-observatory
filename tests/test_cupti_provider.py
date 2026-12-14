@@ -135,6 +135,15 @@ def test_popen_kwargs():
     p.stop()
 
 
+def test_popen_env_forces_c_locale():
+    fp = FakePopen(lines=[], returncode=0, block=True)
+    p = _provider(fp, environ={"LANG": "ko_KR"})
+    p.start()
+    env = fp.popen_kw[0]["env"]
+    assert env["LC_ALL"] == "C" and env["LANG"] == "ko_KR"
+    p.stop()
+
+
 def test_rows_become_cupti_records():
     p, _ = _run_rows([*HEADER, ROW], rc=0)
     recs = {r.metric: r for r in p.buf.snapshot()}

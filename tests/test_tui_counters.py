@@ -138,3 +138,26 @@ async def test_server_dcgm_screen_unchanged():
         await settle(pilot)
         assert "DCGM: host engine not running" in status(app)
         assert labels(app)[0] == "GPU Util (NVML)"
+
+
+async def test_tegra_cupti_not_running_keeps_tegra_charts(tmp_path):
+    c = tegra_caps(tmp_path)
+    c.counters = CountersStatus("cupti", ["h"], "env")
+    st = CollectorStatus(counters_source="cupti", counters_error="needs sudo — x")
+    app = GsoApp(tegra_buffer(c), c, 0, collector=_C(st), clock_ns=lambda: NOW)
+    async with app.run_test(size=(200, 40)) as pilot:
+        await settle(pilot)
+        assert labels(app) == ["GPU Load", "GPU Clock % of m"]
+        assert "counters: needs sudo — x" in status(app)
+
+
+async def test_tegra_cupti_error_with_recent_records_keeps_cupti_charts(tmp_path):
+    c = tegra_caps(tmp_path)
+    c.counters = CountersStatus("cupti", ["h"], "env")
+    buf = tegra_buffer(c)
+    add_cupti(buf, c.gpus[0].uuid)
+    st = CollectorStatus(counters_source="cupti", counters_error="x")
+    app = GsoApp(buf, c, 0, collector=_C(st), clock_ns=lambda: NOW)
+    async with app.run_test(size=(200, 60)) as pilot:
+        await settle(pilot)
+        assert "GPU Active (GR)" in labels(app)

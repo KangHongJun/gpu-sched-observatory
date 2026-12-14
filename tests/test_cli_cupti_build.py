@@ -105,6 +105,7 @@ def test_build_prints_root_copy_hint_and_never_sudo(tmp_path, capsys):
         out=str(out_path),
         run=lambda argv, **kw: calls.append(argv) or _ok(),
         which=lambda name: "/usr/bin/" + name,
+        stat=lambda p: SimpleNamespace(st_uid=0, st_mode=0o40755),
     )
     out = capsys.readouterr().out
     assert rc == 0 and all(a[0] != "sudo" for a in calls)
@@ -158,3 +159,48 @@ def test_parser_default_cuda_home(monkeypatch):
     )
     cli.main(["cupti", "build", "--out", "/x/p"])
     assert seen == {"c": "/usr/local/cuda"}
+
+
+def _stat(uid=0, mode=0o40755):
+    return lambda p: SimpleNamespace(st_uid=uid, st_mode=mode)
+
+
+def _build(tmp_path, stat):
+    _cuda_tree(tmp_path)
+    return cli_cupti.main_build(
+        cuda_home=str(tmp_path),
+        out=str(tmp_path / "bin" / "gso-pmsample"),
+        run=lambda argv, **kw: _ok(),
+        which=lambda name: "/usr/bin/" + name,
+        stat=stat,
+    )
+
+
+def test_build_hint_has_visudo_and_rebuild_note(tmp_path, capsys):
+    assert _build(tmp_path, _stat()) == 0
+    out = capsys.readouterr().out
+    assert "sudo visudo -cf /etc/sudoers.d/gso-pmsample" in out
+    assert "re-run the install line" in out
+
+
+def test_build_warns_when_lib_dir_not_root_owned(tmp_path, capsys):
+    assert _build(tmp_path, _stat(uid=1000)) == 0
+    out = capsys.readouterr().out
+    assert "NOPASSWD: " not in out and "sudo install" not in out
+    assert "user-writable" in out and "sudo -v" in out
+
+
+def test_build_warns_when_a_parent_is_group_writable(tmp_path, capsys):
+    def stat(p):
+        return SimpleNamespace(st_uid=0, st_mode=0o40775 if p == "/" else 0o40755)
+
+    assert _build(tmp_path, stat) == 0
+    assert "user-writable" in capsys.readouterr().out
+
+
+def test_lib_dir_trusted_stat_error_is_untrusted():
+    def boom(p):
+        raise OSError
+
+    assert cli_cupti.lib_dir_trusted("/a/b", boom) is False
+    assert cli_cupti.lib_dir_trusted("/a/b", _stat()) is True
