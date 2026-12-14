@@ -472,6 +472,7 @@ def build_parser() -> argparse.ArgumentParser:
         cli_bench,
         cli_capture,
         cli_compare,
+        cli_cupti,
         cli_dcgm,
         cli_nsys_wrap,
         cli_report,
@@ -483,6 +484,7 @@ def build_parser() -> argparse.ArgumentParser:
     cli_compare.add_parser(sub)
     cli_report.add_parser(sub)
     cli_dcgm.add_parser(sub)
+    cli_cupti.add_parser(sub)
     cli_nsys_wrap.add_parser(sub)
     return parser
 
@@ -600,6 +602,10 @@ def main(
         from gso import cli_dcgm
 
         return cli_dcgm.run(args)
+    if args.command == "cupti":
+        from gso import cli_cupti
+
+        return cli_cupti.run(args)
     if args.command == "nsys-wrap":
         from gso import cli_nsys_wrap
 
