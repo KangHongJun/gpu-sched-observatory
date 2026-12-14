@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from gso.buffer import RingBuffer
-from gso.capability import Capabilities, dcgm_index_for
+from gso.capability import Capabilities, dcgm_index_for, effective_counters
 from gso.providers import mps as _mps
 from gso.providers.dcgm import FIELDS as _DCGM_FIELDS
 from gso.providers.mps import MpsStatus
@@ -127,8 +127,7 @@ class Collector:
 
     def _dcgm_wanted(self) -> bool:
         # a bare default CountersStatus (no reason) leaves the DCGM path as it was
-        c = self._caps.counters
-        return not (c.source == "none" and c.reason)
+        return effective_counters(self._caps).source != "none"
 
     # -- status -----------------------------------------------------------
     @property

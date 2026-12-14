@@ -20,8 +20,9 @@ from textual.worker import Worker, WorkerState
 
 from gso.bench import report as bench_report
 from gso.buffer import RingBuffer
-from gso.capability import Capabilities
-from gso.record import Record
+from gso.capability import Capabilities, effective_counters
+from gso.counters import CUPTI_METRIC, LABEL
+from gso.record import Quality, Record
 from gso.trace.container_session import (
     STILL_RECORDING,
     ContainerError,
@@ -79,7 +80,15 @@ _CHART_TEGRA = [
     ("GPU Clock % of max", "gpu.clock_pct", "cyan"),
 ]
 # shown on top only when DCGM is unavailable, so the screen still has a measured line
+_CHART_LOAD = ("GPU Load", "gpu.util", "white")
 _CHART_NVML = ("GPU Util (NVML)", "gpu.util", "white")
+_COUNTER_COLOURS = {
+    "gr_active": "green",
+    "sm_active": "cyan",
+    "tensor_active": "magenta",
+    "dram_active": "yellow",
+    "sm_occupancy": "yellow",
+}
 NOTICE_S = 5
 # (key, label, view it shows or None), drawn nvtop style: the key, then its label on a bar
 FOOTER_KEYS = [
@@ -672,6 +681,30 @@ class GsoApp(App):
         out.reverse()
         return out
 
+    def _counter_charts(
+        self, recs: list[Record], source: str, now: int
+    ) -> list[tuple[str, str, str]]:
+        """Counter charts for ``source``; for cupti the fourth is DRAM Active while a
+        recent dram_active record is measured, else SM Occupancy."""
+        if source != "cupti":
+            return list(_CHART_DCGM)
+        dram = latest(
+            recs,
+            CUPTI_METRIC["dram_active"],
+            None,
+            now_ns=now,
+            max_age_ns=self._max_age_ns,
+        )
+        fourth = (
+            "dram_active"
+            if dram is not None and dram.quality is not Quality.UNSUPPORTED
+            else "sm_occupancy"
+        )
+        return [
+            (LABEL[k], CUPTI_METRIC[k], _COUNTER_COLOURS[k])
+            for k in ("gr_active", "sm_active", "tensor_active", fourth)
+        ]
+
     def _history_text(self, recs: list[Record], now: int) -> Text:
         """One small 0-100 % chart per metric, stacked (small multiples): the DCGM lines
         sit close together under load, so overlaid lines would hide each other. The span
@@ -682,10 +715,13 @@ class GsoApp(App):
         bucket_s = self._bucket_ns / _S
         cols = min(plot_w, int(HISTORY_MAX_S / bucket_s))  # one bucket per cell
         plot_w = cols
-        lines = list(_CHART_DCGM)
+        source = effective_counters(self._caps).source
+        lines = self._counter_charts(recs, source, now)
         cst = self._cstatus()
-        if self._is_tegra():
-            lines = list(_CHART_TEGRA)
+        if source == "cupti":
+            lines.insert(0, _CHART_LOAD if self._is_tegra() else _CHART_NVML)
+        elif source == "none":
+            lines = list(_CHART_TEGRA) if self._is_tegra() else [_CHART_NVML]
         elif not self._caps.dcgm.available or (cst is not None and cst.dcgm_error):
             # DCGM missing at start or failing now (e.g. another profiler holds the GPU):
             # keep a measured line on screen instead of only empty DCGM charts
@@ -748,15 +784,25 @@ class GsoApp(App):
             parts.append(f"capture: {self._capture_error}")
         if self._notice is not None and now < self._notice[1]:
             parts.append(self._notice[0])
+        counters = effective_counters(self._caps)
         dcgm_err = None
-        if self._is_tegra():
-            pass  # no DCGM on Jetson
+        if counters.source != "dcgm":
+            pass  # DCGM is not the counter source (Jetson, cupti, or turned off)
         elif cst is not None:
             dcgm_err = cst.dcgm_error
         elif not self._caps.dcgm.available:
             dcgm_err = self._caps.dcgm.reason or "unavailable"
         if dcgm_err:
             parts.append(f"DCGM: {dcgm_err}")
+        if counters.source == "cupti":
+            if cst is not None and cst.counters_error:
+                parts.append(f"counters: {cst.counters_error}")
+            elif cst is not None and cst.counters_trigger:
+                parts.append(f"counters: cupti ({cst.counters_trigger})")
+            else:
+                parts.append("counters: cupti")
+        elif counters.source == "none" and counters.reason:
+            parts.append(f"counters: {counters.reason}")
         nvml_err = cst.nvml_error if cst is not None else self._caps.nvml_error
         if nvml_err:
             # the Tegra collector already prefixes its errors with "Tegra: "

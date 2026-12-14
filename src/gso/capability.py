@@ -74,6 +74,15 @@ class Capabilities:
     counters: CountersStatus = field(default_factory=CountersStatus)
 
 
+def effective_counters(caps: Capabilities) -> CountersStatus:
+    """The counter source in force. A bare default (``none`` with no reason: nothing was
+    selected) means DCGM on servers, as before ``--counters``; Jetson keeps ``none``."""
+    c = caps.counters
+    if c.source == "none" and not c.reason and caps.platform != "tegra":
+        return CountersStatus("dcgm")
+    return c
+
+
 def select_counters(
     caps: Capabilities,
     requested: str,
