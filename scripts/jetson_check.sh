@@ -173,6 +173,10 @@ else:
             ok = False
             continue
         lo, hi = phases[name]
+        # A row is stamped when gso reads it and covers the interval before
+        # it, so the first rows of a phase still hold the previous phase.
+        # Skip the edges: 2 s at the start, 0.5 s at the end.
+        lo, hi = lo + 2.0, hi - 0.5
         sm = mean_in("cupti.sm_active", lo, hi)
         tc = mean_in("cupti.tensor_active", lo, hi)
         print(f"{name}: mean cupti.sm_active {fmt(sm)}  mean cupti.tensor_active {fmt(tc)}")
