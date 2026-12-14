@@ -59,7 +59,7 @@ async def test_tegra_cupti_charts_and_load_line(tmp_path):
         ]
 
 
-async def test_tegra_cupti_fourth_chart_is_occupancy_without_dram(tmp_path):
+async def test_tegra_cupti_no_occupancy_chart_without_dram(tmp_path):
     c = tegra_caps(tmp_path)
     c.counters = CountersStatus("cupti", ["h"], "env")
     buf = tegra_buffer(c)
@@ -67,8 +67,12 @@ async def test_tegra_cupti_fourth_chart_is_occupancy_without_dram(tmp_path):
     app = make(c, buf)
     async with app.run_test(size=(200, 60)) as pilot:
         await settle(pilot)
-        assert labels(app)[-1] == "SM Occupancy"
-        assert "DRAM Active" not in labels(app)
+        assert labels(app) == [
+            "GPU Load",
+            "GPU Active (GR)",
+            "SM Active",
+            "Tensor Active",
+        ]
 
 
 async def test_tegra_without_counters_keeps_load_charts(tmp_path):

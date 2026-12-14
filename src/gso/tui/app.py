@@ -87,7 +87,6 @@ _COUNTER_COLOURS = {
     "sm_active": "cyan",
     "tensor_active": "magenta",
     "dram_active": "yellow",
-    "sm_occupancy": "yellow",
 }
 NOTICE_S = 5
 # (key, label, view it shows or None), drawn nvtop style: the key, then its label on a bar
@@ -684,10 +683,12 @@ class GsoApp(App):
     def _counter_charts(
         self, recs: list[Record], source: str, now: int
     ) -> list[tuple[str, str, str]]:
-        """Counter charts for ``source``; for cupti the fourth is DRAM Active while a
-        recent dram_active record is measured, else SM Occupancy."""
+        """Counter charts for ``source``. For cupti: GR, SM and Tensor, plus DRAM Active
+        while a recent dram_active record is measured. SM Occupancy is collected and
+        exported but not charted, as on the DCGM screen."""
         if source != "cupti":
             return list(_CHART_DCGM)
+        kinds = ["gr_active", "sm_active", "tensor_active"]
         dram = latest(
             recs,
             CUPTI_METRIC["dram_active"],
@@ -695,15 +696,9 @@ class GsoApp(App):
             now_ns=now,
             max_age_ns=self._max_age_ns,
         )
-        fourth = (
-            "dram_active"
-            if dram is not None and dram.quality is not Quality.UNSUPPORTED
-            else "sm_occupancy"
-        )
-        return [
-            (LABEL[k], CUPTI_METRIC[k], _COUNTER_COLOURS[k])
-            for k in ("gr_active", "sm_active", "tensor_active", fourth)
-        ]
+        if dram is not None and dram.quality is not Quality.UNSUPPORTED:
+            kinds.append("dram_active")
+        return [(LABEL[k], CUPTI_METRIC[k], _COUNTER_COLOURS[k]) for k in kinds]
 
     def _cupti_idle(self, recs: list[Record], cst, now: int) -> bool:
         """Jetson, cupti selected, collector reports an error and no recent cupti.* record."""

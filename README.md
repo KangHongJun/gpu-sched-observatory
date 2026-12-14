@@ -245,8 +245,9 @@ gso live                  # --counters auto uses CUPTI on a Jetson
 
   Never allow a path that your user can write (such as the built binary under
   `~/.local`): anyone who can replace it gets root.
-- Charts: GPU Active (GR), SM Active, Tensor Active and SM Occupancy; DRAM Active only if
-  the chip supports it. The metrics are `cupti.gr_active`, `cupti.sm_active`,
+- Charts: GPU Active (GR), SM Active and Tensor Active; DRAM Active only if the chip
+  supports it. SM Occupancy is collected for `--export` and `gso report` but not charted,
+  as on the DCGM screen. The metrics are `cupti.gr_active`, `cupti.sm_active`,
   `cupti.sm_occupancy`, `cupti.tensor_active` and `cupti.dram_active`.
 - `--counters auto|dcgm|cupti|none` picks the source (default `auto`); `--pmsample-cmd` or
   the `GSO_PMSAMPLE_CMD` environment variable replaces the helper command.
