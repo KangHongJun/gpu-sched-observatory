@@ -26,10 +26,36 @@ _FIELD_NAMES = {
 }
 
 
+def _mhz(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f"{int(f.read().strip()) / 1e6:.0f}"
+    except (OSError, ValueError):
+        return "N/A"
+
+
+def _tegra_doctor_lines(t, power_mode: str | None) -> list[str]:
+    hw = f"{t.hw_max_mhz:.0f}" if t.hw_max_mhz is not None else "N/A"
+    rails = ", ".join(r.label for r in t.rails) or "none"
+    gpu = t.gpu_rail.label if t.gpu_rail else "none"
+    board = t.board_rail.label if t.board_rail else "none"
+    cur = _mhz(t.devfreq_dir + "/cur_freq")
+    mx = _mhz(t.devfreq_dir + "/max_freq")
+    return [
+        f"platform: tegra ({t.model}, L4T {t.l4t or 'N/A'})",
+        f"gpu load: {t.load_path}",
+        f"gpu clock: {cur} / {mx} MHz (hardware max {hw} MHz)",
+        f"power rails: {rails} (gpu: {gpu}, board: {board})",
+        f"power mode: {power_mode or 'N/A'}",
+        "memory bandwidth (EMC): not available without root",
+    ]
+
+
 def format_doctor(
     caps: Capabilities,
     dcgmi: tuple[str, str] | None = None,
     containers: tuple[list, list] | str | None = None,
+    power_mode: str | None = None,
 ) -> str:
     """``containers``: None = not checked; str = the docker error; else
     ``([(container, state text or None), ...], [(docker name, skip reason), ...])``."""
@@ -45,28 +71,35 @@ def format_doctor(
             mig = "on" if g.mig_enabled else "off"
             did = d.gpu_map.get(g.uuid)
             did_s = str(did) if did is not None else ("-" if d.gpu_map else "N/A")
+            if caps.platform == "tegra":
+                did_s = "-"
             lines.append(f"  {g.index:<4}{g.name:<28}{g.driver:<14}{mig:<5}{did_s}")
-    d = caps.dcgm
-    if d.available:
-        how = (
-            f" (probed DCGM GPU {d.gpu_index}: {d.index_source})"
-            if d.index_source
-            else ""
-        )
-        lines.append(f"DCGM: available{how}")
-        if d.warning:
-            lines.append(f"  warning: {d.warning}")
-        for fid in DCGM_FIELD_IDS:
-            mark = "✓" if d.fields.get(fid) else "✗"
-            lines.append(f"  {mark} {fid} {_FIELD_NAMES[fid]}")
+    tegra = caps.tegra if caps.platform == "tegra" else None
+    if tegra is not None:
+        lines.extend(_tegra_doctor_lines(tegra, power_mode))
     else:
-        lines.append(f"DCGM: unavailable - {d.reason}")
-    if dcgmi is not None:
-        lines.append(f"  dcgmi command: {dcgmi[0]} ({dcgmi[1]})")
+        d = caps.dcgm
+        if d.available:
+            how = (
+                f" (probed DCGM GPU {d.gpu_index}: {d.index_source})"
+                if d.index_source
+                else ""
+            )
+            lines.append(f"DCGM: available{how}")
+            if d.warning:
+                lines.append(f"  warning: {d.warning}")
+            for fid in DCGM_FIELD_IDS:
+                mark = "✓" if d.fields.get(fid) else "✗"
+                lines.append(f"  {mark} {fid} {_FIELD_NAMES[fid]}")
+        else:
+            lines.append(f"DCGM: unavailable - {d.reason}")
+        if dcgmi is not None:
+            lines.append(f"  dcgmi command: {dcgmi[0]} ({dcgmi[1]})")
     lines.append(f"nsys: {caps.nsys_path or 'N/A'}")
     root = "yes" if caps.is_root else "no (captures mask other users' PIDs)"
     lines.append(f"root: {root}")
-    lines.append(f"MPS active: {'yes' if caps.mps_active else 'no'}")
+    if tegra is None:
+        lines.append(f"MPS active: {'yes' if caps.mps_active else 'no'}")
     if isinstance(containers, str):
         lines.append(f"nsys containers: docker unavailable ({containers})")
     elif containers is not None:
@@ -124,6 +157,20 @@ def live_buffer_capacity(interval_s: float, dcgm_interval_ms: int) -> int:
     return nvml_ticks * (6 + 8 * 3) + dcgm_ticks * 5
 
 
+def resolve_gpu(args_gpu: int | None, caps) -> int | str:
+    """The GPU index to watch, or a usage-error message. --gpu is optional when exactly
+    one GPU is found (always the case on a Jetson)."""
+    if args_gpu is not None:
+        return args_gpu
+    indices = [g.index for g in caps.gpus]
+    if len(indices) == 1:
+        return indices[0]
+    if not indices:
+        detail = f": {caps.nvml_error}" if caps.nvml_error else ""
+        return f"no GPU found{detail}"
+    return f"several GPUs found ({', '.join(map(str, indices))}); choose one with --gpu"
+
+
 def build_collection(args):
     """Detect, create the buffer and the (not started) collector. No Textual import."""
     from gso.buffer import RingBuffer
@@ -133,6 +180,11 @@ def build_collection(args):
     caps = detect(
         dcgmi_cmd=dcgmi_cmd, dcgm_gpu_index=args.dcgm_gpu_index, gpu_index=args.gpu
     )
+    resolved = resolve_gpu(args.gpu, caps)
+    if isinstance(resolved, str):
+        print(f"gso: {resolved}", file=sys.stderr)
+        raise SystemExit(1 if not caps.gpus else 2)  # no GPU is not a usage error
+    args.gpu = resolved
     if caps.dcgm.warning:
         print(f"gso: warning: {caps.dcgm.warning}", file=sys.stderr)
     buffer = RingBuffer(live_buffer_capacity(args.interval, args.dcgm_interval_ms))
@@ -350,7 +402,12 @@ def build_parser() -> argparse.ArgumentParser:
         "  3    I/O error while writing (data kept in PATH.partial)\n"
         "  130  interrupted (Ctrl-C or SIGTERM; collected records are still written)",
     )
-    live.add_argument("--gpu", type=int, required=True, help="GPU index to watch")
+    live.add_argument(
+        "--gpu",
+        type=int,
+        default=None,
+        help="GPU index to watch (optional when only one GPU is found)",
+    )
     live.add_argument(
         "--interval",
         type=_interval,
@@ -526,11 +583,17 @@ def main(
     if args.command == "doctor":
         dcgmi_cmd, source = resolve_dcgmi_cmd(args.dcgmi_cmd)
         caps = detect(dcgmi_cmd=dcgmi_cmd, dcgm_gpu_index=args.dcgm_gpu_index)
+        power_mode = None
+        if caps.platform == "tegra":
+            from gso.tegra import query_power_mode
+
+            power_mode = query_power_mode()
         print(
             format_doctor(
                 caps,
                 dcgmi=(shlex.join(dcgmi_cmd), source),
                 containers=_doctor_containers(),
+                power_mode=power_mode,
             )
         )
     if args.command == "dcgm":

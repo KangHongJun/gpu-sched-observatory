@@ -131,8 +131,9 @@ local package index or wheel directory (`--find-links`).
 
 ## Usage
 
-Every command that touches a GPU (`live`, `capture`, `bench`) requires `--gpu`. There is no
-default GPU, so you never touch a GPU by accident on a shared machine. `doctor` and
+Every command that touches a GPU (`live`, `capture`, `bench`) requires `--gpu`, except on
+a machine with exactly one GPU (a Jetson), where it may be left out. There is no
+default GPU on a multi-GPU machine, so you never touch a GPU by accident on a shared machine. `doctor` and
 `compare` take no `--gpu`.
 
 ### `gso doctor`
@@ -176,6 +177,52 @@ uv run gso live --gpu 0 --headless --export obs.jsonl --rotate 3600   # until Ct
 - On an MPS GPU the CTX SW/s column reads `N/A (MPS)` (see Limitations).
 - **F4** records kernels. For a gso-wrapped container it records that container's kernels
   (see [Why is my program slow? (containers)](#why-is-my-program-slow-containers)).
+
+### Jetson Orin
+
+gso runs on Jetson Orin without root. The sysfs layouts it reads were checked on an Orin
+Nano Super (L4T R36.4.7) and an AGX Orin (L4T R36.4.3); run `scripts/jetson_check.sh` to
+verify on your board. Orin NX should work but was not checked. Thor (JetPack 7), Xavier and older boards, and JetPack 5 are not supported.
+
+```bash
+pip install -e .          # with the system python3 (3.10), or: uv sync
+gso doctor                # shows platform: tegra, the power rails it found, nvpmodel
+gso live                  # no --gpu needed: a Jetson has exactly one GPU
+```
+
+The header shows the power mode and the clock against the cap, for example:
+
+```
+power mode MODE_50W  CLK 612 / 816 MHz (capped 816 of 1300)  TEMP tj 56 C  POW 2.4 W (VDD_GPU_SOC)
+```
+
+`capped 816 of 1300` means the power mode limits the GPU clock to 816 MHz although the
+hardware goes up to 1300 MHz (seen on an AGX Orin in `MODE_50W`). When a Jetson is slow,
+check this first. The RAM meter is labelled `shared` because the GPU uses system memory.
+GPU load and clock are charted ("GPU Load", "GPU Clock % of max").
+
+Not available on Jetson, and shown as `N/A`:
+
+- Memory bandwidth (EMC) is not measured: it needs root. `gso doctor` says so.
+- Per-process GPU utilization and GPU memory: the driver does not expose them without
+  root. The process table lists the processes that have the GPU device open.
+- F4 kernel recording: it needs `nsys`, which JetPack does not install by default.
+- DCGM and MPS metrics: they do not exist on Jetson and are not probed.
+
+The power shown is one INA3221 rail, never a sum: the header `POW` is the rail whose name
+contains `GPU`, shown with its label. Board power (`board.power`, the `VDD_IN` rail, Nano
+and NX only) is in the headless export, not on the screen. If a board uses other rail
+names, power is `N/A` and `gso doctor` lists the rails it found.
+
+To check a board end to end (read-only, no sudo):
+
+```bash
+bash scripts/jetson_check.sh                      # or: GSO="uv run gso" bash scripts/jetson_check.sh
+```
+
+It runs `gso doctor`, a 10 s headless observation (with a short CUDA load if PyTorch
+with CUDA is installed, otherwise start any CUDA program yourself), and prints a summary
+of the exported metrics.
 
 ### `gso capture`
 
@@ -416,7 +463,11 @@ this reason. It is not an always-on collector.
 - All measurements came from **one shared multi-GPU machine**, without root, with
   MPS off except where a benchmark condition turned it on for its own user-scoped daemon.
 
-Other GPUs, drivers, nsys versions, MIG, vGPU, and Jetson were not tested.
+- Jetson: sysfs layouts checked on an Orin Nano Super (L4T R36.4.7) and an AGX Orin
+  (L4T R36.4.3); run `scripts/jetson_check.sh` to verify on your board.
+
+Other GPUs, drivers, nsys versions, MIG, vGPU, and Jetson boards not listed above were not
+tested.
 
 ## Limitations
 
@@ -438,7 +489,8 @@ Full list: [`docs/limitations.md`](docs/limitations.md). The short version:
 
 ## Not implemented yet
 
-- Jetson backend and `tegrastats`.
+- Jetson: Thor (JetPack 7), Xavier and older, JetPack 5; EMC bandwidth and per-process GPU
+  values (they need root); nsys capture on Jetson (untested).
 - A CUPTI real-time collector and CUPTI PM sampling. CUPTI launch injection was tried in a
   spike; attaching to an already running process and per-PID switch records were not
   confirmed.

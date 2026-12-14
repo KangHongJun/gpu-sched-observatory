@@ -168,6 +168,29 @@ def test_text_and_html(tmp_path):
     assert "prefers-color-scheme:dark" in page
 
 
+def test_report_ignores_tegra_only_metrics(tmp_path):
+    recs_raw = run_recs(0, 60)
+    for r in recs_raw:
+        r["source"] = "tegra"
+    for t in range(60):
+        for metric, v, unit in (
+            ("gpu.clock", 612.0, "MHz"),
+            ("gpu.clock_pct", 60.0, "%"),
+            ("gpu.temp_tj", 56.0, "C"),
+            ("board.power", 4.5, "W"),
+        ):
+            r = rec(t, metric, v, unit=unit)
+            r["source"] = "tegra"
+            recs_raw.append(r)
+    recs, info = load_records([write(tmp_path / "r.jsonl", recs_raw)])
+    r = build(recs)
+    text = to_text(r, info)
+    assert "GPU util" in text or "util" in text.lower()
+    assert "50" in text and "100" in text  # gpu.util and gpu.power means
+    assert "Traceback" not in text
+    assert "<title>" in to_html(r, info)
+
+
 def test_html_escapes_untrusted_strings(tmp_path):
     recs, info = load_records([write(tmp_path / "r.jsonl", run_recs(0, 30, step=1.0))])
     r = build(recs)

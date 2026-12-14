@@ -73,6 +73,11 @@ _CHART_DCGM = [
     ("Tensor Active", "dcgm.tensor_active", "magenta"),
     ("DRAM Active", "dcgm.dram_active", "yellow"),
 ]
+# Jetson: no DCGM; the load and the clock against the hardware maximum
+_CHART_TEGRA = [
+    ("GPU Load", "gpu.util", "green"),
+    ("GPU Clock % of max", "gpu.clock_pct", "cyan"),
+]
 # shown on top only when DCGM is unavailable, so the screen still has a measured line
 _CHART_NVML = ("GPU Util (NVML)", "gpu.util", "white")
 NOTICE_S = 5
@@ -438,6 +443,8 @@ class GsoApp(App):
             20, self.query_one("#header", Static).size.width or self.size.width - 2
         )
         t = Text(no_wrap=True, overflow="crop")
+        if self._is_tegra():
+            return self._tegra_header(t, cst, val, width)
         t.append(f" GPU {self._gpu_index} ", style=f"bold {_KEY_BAR}")
         t.append(f" {self._gpu_name(cst)}", style="bold")
         mps_text = f"MPS {mps_state}"
@@ -477,6 +484,109 @@ class GsoApp(App):
             t.append(text, style=style)
         t.append("  ")
         for text, style in meter("MEM", mem_pct, mem_text, width - 2 - half):
+            t.append(text, style=style)
+        return t
+
+    def _is_tegra(self) -> bool:
+        return self._caps.platform == "tegra"
+
+    def _tegra_header(self, t: Text, cst, val, width: int) -> Text:
+        """Jetson: no MPS, NVDEC or NVENC; the clock, both temperatures and the GPU rail,
+        then the GPU load and the shared RAM."""
+        tg = self._caps.tegra
+        info = self._gpu_info()
+        mode = (cst.power_mode if cst is not None else None) or NA
+        l4t = f"  L4T {info.driver}" if info is not None and info.driver else ""
+        name = self._gpu_name(cst)
+
+        clk, clk_max = val("gpu.clock"), val("gpu.clock_max")
+        clk_text = f"{NA if clk is None else f'{clk:.0f}'} / "
+        clk_text += f"{NA if clk_max is None else f'{clk_max:.0f}'} MHz"
+        hw = tg.hw_max_mhz if tg is not None else None
+        # compare the shown numbers: the hardware max can be 1300.5 and print as 1300
+        capped = ""
+        if (
+            clk_max is not None
+            and hw
+            and clk_max < hw
+            and f"{clk_max:.0f}" != f"{hw:.0f}"
+        ):
+            capped = f" (capped {clk_max:.0f} of {hw:.0f})"
+        temp, tj = val("gpu.temp"), val("gpu.temp_tj")
+        if temp is not None and tj is not None:
+            temp_text = f"{temp:.0f} C (tj {tj:.0f})"
+        elif tj is not None:
+            temp_text = f"tj {tj:.0f} C"
+        elif temp is not None:
+            temp_text = f"{temp:.0f} C"
+        else:
+            temp_text = NA
+        pw = val("gpu.power")
+        rail = tg.gpu_rail.label if tg is not None and tg.gpu_rail else None
+        rail_text = f" ({rail})" if rail else ""
+
+        badge = f" GPU {self._gpu_index} "
+
+        def parts(show_l4t: bool, name_w: int | None, show_rail: bool, show_cap: bool):
+            nm = name
+            if name_w is not None and len(nm) > name_w:
+                nm = nm[: max(0, name_w - 1)] + "…" if name_w > 0 else ""
+            left = badge + (f" {nm}" if nm else "") + (l4t if show_l4t else "")
+            pow_text = NA
+            if pw is not None:
+                pow_text = f"{pw:.1f} W" + (rail_text if show_rail else "")
+            right = [
+                ("power mode ", mode),
+                ("CLK ", clk_text + (capped if show_cap else "")),
+                ("TEMP ", temp_text),
+                ("POW ", pow_text),
+            ]
+            return left, nm, right
+
+        def right_len(right) -> int:
+            return len("  ".join(k + v for k, v in right))
+
+        steps = [
+            (True, None, True, True),
+            (False, None, True, True),  # a: drop L4T
+            (False, 16, True, True),  # b: model down to 16 chars
+            (False, 16, False, True),  # c: drop the rail label
+            (False, 16, False, False),  # d: drop the capped note
+            (False, 0, False, False),  # e: model away
+        ]
+        for step in steps:
+            left, nm, right = parts(*step)
+            if len(left) + 2 + right_len(right) <= width:
+                break
+        else:
+            left, nm, right = parts(*steps[-1])
+        t.append(badge, style=f"bold {_KEY_BAR}")
+        if nm:
+            t.append(f" {nm}", style="bold")
+        if step[0] or not l4t:
+            t.append(l4t)
+        t.append(" " * max(0, width - len(left) - right_len(right)))
+        for i, (k, v) in enumerate(right):
+            if i:
+                t.append("  ")
+            t.append(k, style="bold cyan")
+            t.append(v, style=None if v != NA else "dim")
+
+        util, used = val("gpu.util"), val("gpu.mem_used")
+        total = info.mem_total_mib if info is not None else None
+        ram_pct = used / total * 100 if used is not None and total else None
+        if used is None:
+            ram_text = NA
+        elif total:
+            ram_text = f"{fmt_vram(used)}/{fmt_vram(total)} shared"
+        else:
+            ram_text = f"{fmt_vram(used)} shared"
+        half = (width - 2) // 2
+        t.append("\n")
+        for text, style in meter("GPU", util, fmt_pct(util), half):
+            t.append(text, style=style)
+        t.append("  ")
+        for text, style in meter("RAM", ram_pct, ram_text, width - 2 - half):
             t.append(text, style=style)
         return t
 
@@ -574,7 +684,9 @@ class GsoApp(App):
         plot_w = cols
         lines = list(_CHART_DCGM)
         cst = self._cstatus()
-        if not self._caps.dcgm.available or (cst is not None and cst.dcgm_error):
+        if self._is_tegra():
+            lines = list(_CHART_TEGRA)
+        elif not self._caps.dcgm.available or (cst is not None and cst.dcgm_error):
             # DCGM missing at start or failing now (e.g. another profiler holds the GPU):
             # keep a measured line on screen instead of only empty DCGM charts
             lines.insert(0, _CHART_NVML)
@@ -637,7 +749,9 @@ class GsoApp(App):
         if self._notice is not None and now < self._notice[1]:
             parts.append(self._notice[0])
         dcgm_err = None
-        if cst is not None:
+        if self._is_tegra():
+            pass  # no DCGM on Jetson
+        elif cst is not None:
             dcgm_err = cst.dcgm_error
         elif not self._caps.dcgm.available:
             dcgm_err = self._caps.dcgm.reason or "unavailable"
@@ -645,7 +759,8 @@ class GsoApp(App):
             parts.append(f"DCGM: {dcgm_err}")
         nvml_err = cst.nvml_error if cst is not None else self._caps.nvml_error
         if nvml_err:
-            parts.append(f"NVML: {nvml_err}")
+            # the Tegra collector already prefixes its errors with "Tegra: "
+            parts.append(nvml_err if self._is_tegra() else f"NVML: {nvml_err}")
         if self._buffer.dropped:
             parts.append(f"dropped: {self._buffer.dropped}")
         return _truncate(" | ".join(parts), self.size.width)
