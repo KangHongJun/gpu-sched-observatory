@@ -45,7 +45,7 @@ def add_parser(sub) -> None:
         description=(
             "Build gso-pmsample, the small helper that reads GPU-wide activity counters "
             "with CUPTI PM sampling (CUDA 12.6 or newer). start/stop/status manage the "
-            "the server container (untested on hardware); not for Jetson."
+            "server container (untested on hardware); not for Jetson."
         ),
     )
     p.add_argument("action", choices=("build", "start", "stop", "status"))
@@ -238,7 +238,22 @@ def run_container(
 
     # start
     if state == "running":
-        print(f"{name}: already running", file=out)
+        has_helper = run(
+            ["docker", "exec", name, "test", "-x", CONTAINER_BIN],
+            capture_output=True,
+            text=True,
+            timeout=DOCKER_TIMEOUT_S,
+            check=False,
+        )
+        if has_helper.returncode == 0:
+            print(f"{name}: already running", file=out)
+            return 0
+        if not _build_in_container(name, run, err):
+            return 1
+        print(
+            f"{name}: running; gso live/doctor will use it with --counters cupti",
+            file=out,
+        )
         return 0
     if state == "stopped":
         if args.gpus:

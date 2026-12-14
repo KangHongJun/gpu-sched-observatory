@@ -9,7 +9,8 @@ def proc(rc=0, out="", err=""):
 
 
 class FakeDocker:
-    def __init__(self, state, fail=(), build_err=""):
+    def __init__(self, state, fail=(), build_err="", helper=True):
+        self.helper = helper
         self.state = state  # "running" | "stopped" | None
         self.fail = set(fail)
         self.build_err = build_err
@@ -18,6 +19,8 @@ class FakeDocker:
     def __call__(self, cmd, **kw):
         self.calls.append(cmd)
         verb = cmd[1]
+        if verb == "exec" and cmd[3] == "test":
+            return proc(0 if self.helper else 1)
         if verb == "exec" and "exec" in self.fail:
             return proc(1, "", self.build_err)
         if verb in self.fail:
@@ -135,12 +138,29 @@ def test_start_existing_stopped_ignores_gpus_and_rebuilds():
     assert d.verbs() == ["inspect", "start", "exec"]
 
 
-def test_start_already_running():
+def test_start_already_running_with_helper():
     d = FakeDocker("running")
     rc, out, _ = cupti("start", d)
     assert rc == 0
     assert "already running" in out
-    assert d.verbs() == ["inspect"]
+    assert d.verbs() == ["inspect", "exec"]
+    assert d.calls[1][3] == "test"
+
+
+def test_start_running_without_helper_builds():
+    d = FakeDocker("running", helper=False)
+    rc, out, _ = cupti("start", d)
+    assert rc == 0
+    assert d.verbs() == ["inspect", "exec", "exec"]
+    assert d.calls[2][3:5] == ["sh", "-c"]
+    assert "running" in out
+
+
+def test_start_running_without_helper_build_failure():
+    d = FakeDocker("running", helper=False, fail=("exec",), build_err="boom")
+    rc, _, err = cupti("start", d)
+    assert rc == 1
+    assert "boom" in err
 
 
 def test_stop_running():
