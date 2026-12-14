@@ -15,6 +15,7 @@ from gso.capability import (
     Capabilities,
     detect,
     resolve_dcgmi_cmd,
+    select_counters,
 )
 
 _FIELD_NAMES = {
@@ -185,6 +186,9 @@ def build_collection(args):
         print(f"gso: {resolved}", file=sys.stderr)
         raise SystemExit(1 if not caps.gpus else 2)  # no GPU is not a usage error
     args.gpu = resolved
+    caps.counters = select_counters(
+        caps, getattr(args, "counters", "auto"), getattr(args, "pmsample_cmd", None)
+    )
     if caps.dcgm.warning:
         print(f"gso: warning: {caps.dcgm.warning}", file=sys.stderr)
     buffer = RingBuffer(live_buffer_capacity(args.interval, args.dcgm_interval_ms))
@@ -391,6 +395,19 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="GPU index passed to dcgmi -i (differs from the host index in a container)",
     )
+    doc.add_argument(
+        "--counters",
+        choices=("auto", "dcgm", "cupti", "none"),
+        default="auto",
+        help="counter source: auto = cupti on Jetson, dcgm on servers (default auto)",
+    )
+    doc.add_argument(
+        "--pmsample-cmd",
+        default=None,
+        help='gso-pmsample command, e.g. "docker exec -i gso-cupti gso-pmsample". '
+        "Default: $GSO_PMSAMPLE_CMD, else the gso-cupti container (server) or the "
+        "installed/built helper (Jetson)",
+    )
     live = sub.add_parser(
         "live",
         help="live metrics screen for one GPU",
@@ -418,7 +435,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--dcgm-interval-ms",
         type=_dcgm_interval_ms,
         default=1000,
-        help="DCGM sampling interval in ms, >= 100 (default 1000)",
+        help="DCGM / CUPTI counter interval in ms, >= 100 (default 1000)",
+    )
+    live.add_argument(
+        "--counters",
+        choices=("auto", "dcgm", "cupti", "none"),
+        default="auto",
+        help="counter source: auto = cupti on Jetson, dcgm on servers (default auto)",
+    )
+    live.add_argument(
+        "--pmsample-cmd",
+        default=None,
+        help='gso-pmsample command, e.g. "docker exec -i gso-cupti gso-pmsample". '
+        "Default: $GSO_PMSAMPLE_CMD, else the gso-cupti container (server) or the "
+        "installed/built helper (Jetson)",
     )
     live.add_argument(
         "--dcgmi-cmd",

@@ -30,6 +30,9 @@ class CollectorStatus:
     nvml_error: str | None = None
     dcgm_error: str | None = None
     mps: MpsStatus | None = None
+    counters_source: str = "none"
+    counters_error: str | None = None
+    counters_trigger: str | None = None
     power_mode: str | None = None  # Jetson nvpmodel mode, copied from the provider
     last_sample_ns: int | None = None
     process_names: dict[int, str] = field(default_factory=dict)
@@ -51,6 +54,7 @@ class Collector:
         dcgm_gpu_index: int | None = None,
         nvml_provider=None,
         dcgm_provider=None,
+        cupti_provider=None,
         mps_query=None,
         clock_ns=time.time_ns,
         proc_root: str = "/proc",
@@ -67,6 +71,8 @@ class Collector:
         self._thread: threading.Thread | None = None
         self._nvml_open = False
         self._dcgm_started = False
+        self._cupti = None
+        self._cupti_started = False
         self._mps_checked_ns: int | None = None
 
         gpu = next((g for g in caps.gpus if g.index == gpu_index), None)
@@ -89,7 +95,20 @@ class Collector:
                     from gso.providers.nvml import NvmlProvider
 
                     self._nvml = NvmlProvider(gpu_index)
-            if caps.dcgm.available and not self._tegra:
+            if caps.counters.source == "cupti":
+                self._cupti = cupti_provider
+                if self._cupti is None:
+                    from gso.providers.cupti import CuptiProvider
+
+                    self._cupti = CuptiProvider(
+                        gpu.uuid,
+                        buffer,
+                        caps.counters.cmd,
+                        device=0 if self._tegra else None,
+                        uuid=None if self._tegra else gpu.uuid,
+                        interval_ms=dcgm_interval_ms,
+                    )
+            elif self._dcgm_wanted() and caps.dcgm.available and not self._tegra:
                 self._dcgm = dcgm_provider
                 if self._dcgm is None:
                     try:
@@ -106,6 +125,11 @@ class Collector:
                     except Exception as e:  # noqa: BLE001 - bad option must not crash the UI
                         self._dcgm_build_error = _err(e)
 
+    def _dcgm_wanted(self) -> bool:
+        # a bare default CountersStatus (no reason) leaves the DCGM path as it was
+        c = self._caps.counters
+        return not (c.source == "none" and c.reason)
+
     # -- status -----------------------------------------------------------
     @property
     def status(self) -> CollectorStatus:
@@ -115,6 +139,13 @@ class Collector:
                 **{**self._st.__dict__, "process_names": dict(self._st.process_names)}
             )
         st.dcgm_error = self._dcgm_error()
+        c = self._caps.counters
+        st.counters_source = c.source
+        if c.source == "cupti" and self._cupti is not None:
+            st.counters_error = getattr(self._cupti, "error", None)
+            st.counters_trigger = getattr(self._cupti, "trigger", None)
+        elif c.source == "none" and c.reason:
+            st.counters_error = c.reason
         return st
 
     def _dcgm_error(self) -> str | None:
@@ -149,6 +180,13 @@ class Collector:
             except Exception as e:  # noqa: BLE001
                 self._dcgm_build_error = _err(e)
                 self._dcgm = None
+        if self._cupti is not None and not self._cupti_started:
+            try:
+                self._cupti.start()
+                self._cupti_started = True
+            except Exception as e:  # noqa: BLE001
+                self._cupti = None
+                self._set(nvml_error=self._prefixed(_err(e)))
         self._thread = threading.Thread(
             target=self._run, name="gso-collector", daemon=True
         )
@@ -163,6 +201,10 @@ class Collector:
             self._dcgm_started = False
             with contextlib.suppress(Exception):
                 self._dcgm.stop()
+        if self._cupti is not None and self._cupti_started:
+            self._cupti_started = False
+            with contextlib.suppress(Exception):
+                self._cupti.stop()
         if self._nvml_open and (t is None or not t.is_alive()):
             self._nvml_open = False
             with contextlib.suppress(Exception):
@@ -197,7 +239,12 @@ class Collector:
             )
             if self._tegra:
                 self._set(power_mode=getattr(self._nvml, "power_mode", None))
-        if not self._tegra and self._dcgm_error() is not None:
+        if (
+            not self._tegra
+            and self._dcgm_wanted()
+            and self._cupti is None
+            and self._dcgm_error() is not None
+        ):
             for metric in _DCGM_FIELDS.values():
                 self._buffer.push(
                     unsupported(now, self._gpu.uuid, metric, "%", "dcgm", Scope.DEVICE)

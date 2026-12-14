@@ -54,6 +54,14 @@ class DcgmStatus:
 
 
 @dataclass
+class CountersStatus:
+    source: str = "none"  # "dcgm" | "cupti" | "none"
+    cmd: list[str] = field(default_factory=list)
+    cmd_source: str = ""
+    reason: str = ""
+
+
+@dataclass
 class Capabilities:
     gpus: list[GpuInfo]
     dcgm: DcgmStatus
@@ -63,6 +71,35 @@ class Capabilities:
     nvml_error: str | None = None
     platform: str = "nvml"  # "nvml" | "tegra"
     tegra: TegraInfo | None = None
+    counters: CountersStatus = field(default_factory=CountersStatus)
+
+
+def select_counters(
+    caps: Capabilities,
+    requested: str,
+    pmsample_arg: str | None,
+    *,
+    resolve: Callable | None = None,
+) -> CountersStatus:
+    """Which counter source to use: DCGM, CUPTI (the gso-pmsample helper) or none."""
+    if requested == "none":
+        return CountersStatus(reason="turned off (--counters none)")
+    tegra = caps.platform == "tegra"
+    if requested == "dcgm" and tegra:
+        return CountersStatus(reason="DCGM is not available on Jetson")
+    if requested == "dcgm" or (requested == "auto" and not tegra):
+        return CountersStatus("dcgm")
+    if resolve is None:
+        from gso.counters import resolve_pmsample_cmd  # lazy: it imports this module
+
+        resolve = resolve_pmsample_cmd
+    try:
+        cmd, info = resolve(pmsample_arg, platform=caps.platform)
+    except ValueError as e:
+        return CountersStatus(reason=f"bad gso-pmsample command: {e}")
+    if not cmd:
+        return CountersStatus(reason=info or "no gso-pmsample command")
+    return CountersStatus("cupti", list(cmd), info)
 
 
 def parse_profile_fields(text: str) -> dict[int, bool]:
