@@ -230,7 +230,7 @@ gso live                  # --counters auto uses CUPTI on a Jetson
 - The sudo cache belongs to one terminal. tmux panes, other ssh sessions and systemd
   services do not share it, so run `sudo -v` in the terminal that runs `gso live`.
 - For long or unattended runs, install a root-owned copy and allow only that copy in
-  sudoers (`gso cupti build` prints these lines if it cannot use the built binary):
+  sudoers (`gso cupti build` prints these lines after a successful build):
 
   ```bash
   sudo install -o root -g root -m 755 ~/.local/share/gso/bin/gso-pmsample /usr/local/bin/gso-pmsample
@@ -253,7 +253,7 @@ contains `GPU`, shown with its label. Board power (`board.power`, the `VDD_IN` r
 and NX only) is in the headless export, not on the screen. If a board uses other rail
 names, power is `N/A` and `gso doctor` lists the rails it found.
 
-To check a board end to end (read-only, no sudo):
+To check a board end to end (builds the CUPTI helper and asks for sudo once):
 
 ```bash
 bash scripts/jetson_check.sh                      # or: GSO="uv run gso" bash scripts/jetson_check.sh

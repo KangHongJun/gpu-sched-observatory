@@ -19,10 +19,11 @@ echo
 rm -f "$LOGS"
 echo "== gso cupti build =="
 $GSO cupti build 2>&1 | tee -a "$LOGS"
+[ "${PIPESTATUS[0]}" -eq 0 ] || echo "WARNING: gso cupti build failed; the CUPTI check below will likely fail"
 echo
 
 echo "== sudo -v (for the CUPTI helper) =="
-sudo -v
+sudo -v || echo "WARNING: sudo -v failed; the CUPTI helper may not be allowed to run"
 echo
 
 echo "== gso doctor =="
@@ -87,7 +88,7 @@ fi
 echo
 
 echo "== summary =="
-python3 - "$OUT" "$PHASES" "$LOAD_PID" <<'PY'
+python3 - "$OUT" "$PHASES" "$LOAD_PID" "$LOGS" <<'PY'
 import collections
 import json
 import sys
@@ -180,12 +181,16 @@ else:
         if name == "fp32" and tc >= 5:
             print("  FAIL: FP32 tensor active should be < 5")
             ok = False
+try:
+    with open(sys.argv[4]) as f:
+        if "Traceback" in f.read():
+            print("FAIL: Traceback in the logs")
+            ok = False
+        else:
+            print("no Traceback in the logs")
+except OSError:
+    pass
 print("cupti check:", "PASS" if ok else "FAIL")
 PY
-if grep -q Traceback "$LOGS" 2>/dev/null; then
-    echo "FAIL: Traceback in the logs ($LOGS)"
-else
-    echo "no Traceback in the logs"
-fi
 echo "exported: $OUT"
 
