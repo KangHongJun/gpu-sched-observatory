@@ -124,6 +124,13 @@ environment variable (for a DCGM somewhere else, e.g. `export GSO_DCGMI_CMD="doc
 my-dcgm dcgmi"`), the `gso-dcgm` container while it runs, else `dcgmi` on PATH.
 `gso doctor` prints the one it used.
 
+Optional, **untested on hardware**: CUPTI counters instead of DCGM. `gso cupti start --gpus N`
+runs a helper container (`gso-cupti`, default image
+`nvcr.io/nvidia/cuda:12.8.1-devel-ubuntu24.04`, `--cap-add SYS_ADMIN`; `--gpus` has no
+default), then `gso live --gpu N --counters cupti`. `gso cupti stop` and `gso cupti status`
+manage it. The counters are exclusive (see Jetson Orin below). Without `--counters`, servers
+keep using DCGM.
+
 The server needs no clone and no build: gso needs only the NVIDIA driver, `nvidia-ml-py` and
 `textual`. For a server without internet, build a wheel here with `uv build` and install it
 there with `uv tool install ./dist/gso-*.whl`; its two dependencies must then come from a
@@ -180,7 +187,7 @@ uv run gso live --gpu 0 --headless --export obs.jsonl --rotate 3600   # until Ct
 
 ### Jetson Orin
 
-gso runs on Jetson Orin without root. The sysfs layouts it reads were checked on an Orin
+gso runs on Jetson Orin without root (SM and Tensor Core activity needs sudo, see below). The sysfs layouts it reads were checked on an Orin
 Nano Super (L4T R36.4.7) and an AGX Orin (L4T R36.4.3); run `scripts/jetson_check.sh` to
 verify on your board. Orin NX should work but was not checked. Thor (JetPack 7), Xavier and older boards, and JetPack 5 are not supported.
 
@@ -209,12 +216,51 @@ Not available on Jetson, and shown as `N/A`:
 - F4 kernel recording: it needs `nsys`, which JetPack does not install by default.
 - DCGM and MPS metrics: they do not exist on Jetson and are not probed.
 
+#### SM and Tensor Core activity (CUPTI, needs sudo)
+
+The Jetson GPU has no DCGM. gso can read SM and Tensor Core activity from CUPTI through a
+small helper, `gso-pmsample`, that it builds on the board. Reading the counters needs root.
+
+```bash
+gso cupti build           # builds ~/.local/share/gso/bin/gso-pmsample (needs the CUDA toolkit)
+sudo -v                   # caches your sudo password for about 15 minutes
+gso live                  # --counters auto uses CUPTI on a Jetson
+```
+
+- The sudo cache belongs to one terminal. tmux panes, other ssh sessions and systemd
+  services do not share it, so run `sudo -v` in the terminal that runs `gso live`.
+- For long or unattended runs, install a root-owned copy and allow only that copy in
+  sudoers (`gso cupti build` prints these lines after a successful build):
+
+  ```bash
+  sudo install -o root -g root -m 755 ~/.local/share/gso/bin/gso-pmsample /usr/local/bin/gso-pmsample
+  echo "$USER ALL=(root) NOPASSWD: /usr/local/bin/gso-pmsample" | sudo tee /etc/sudoers.d/gso-pmsample
+  sudo visudo -cf /etc/sudoers.d/gso-pmsample
+  ```
+
+  After rebuilding, re-run the install line: gso prefers `/usr/local/bin/gso-pmsample`.
+  The binary loads libcupti from the CUDA lib dir, so `gso cupti build` prints these lines
+  only when that directory and its parents are root-owned and not group/world-writable;
+  otherwise use `sudo -v` per terminal instead of a NOPASSWD rule.
+
+  Never allow a path that your user can write (such as the built binary under
+  `~/.local`): anyone who can replace it gets root.
+- Charts: GPU Active (GR), SM Active and Tensor Active; DRAM Active only if the chip
+  supports it. SM Occupancy is collected for `--export` and `gso report` but not charted,
+  as on the DCGM screen. The metrics are `cupti.gr_active`, `cupti.sm_active`,
+  `cupti.sm_occupancy`, `cupti.tensor_active` and `cupti.dram_active`.
+- `--counters auto|dcgm|cupti|none` picks the source (default `auto`); `--pmsample-cmd` or
+  the `GSO_PMSAMPLE_CMD` environment variable replaces the helper command.
+- **The counters are exclusive.** While gso samples, Nsight Compute, Nsight Systems GPU
+  metrics and DCGM profiling on the same GPU fail.
+  Stop them before running gso, and do not start them while it runs.
+
 The power shown is one INA3221 rail, never a sum: the header `POW` is the rail whose name
 contains `GPU`, shown with its label. Board power (`board.power`, the `VDD_IN` rail, Nano
 and NX only) is in the headless export, not on the screen. If a board uses other rail
 names, power is `N/A` and `gso doctor` lists the rails it found.
 
-To check a board end to end (read-only, no sudo):
+To check a board end to end (builds the CUPTI helper and asks for sudo once):
 
 ```bash
 bash scripts/jetson_check.sh                      # or: GSO="uv run gso" bash scripts/jetson_check.sh
