@@ -15,6 +15,7 @@ from gso.capability import (
     Capabilities,
     detect,
     resolve_dcgmi_cmd,
+    select_counters,
 )
 
 _FIELD_NAMES = {
@@ -56,6 +57,8 @@ def format_doctor(
     dcgmi: tuple[str, str] | None = None,
     containers: tuple[list, list] | str | None = None,
     power_mode: str | None = None,
+    counters=None,
+    probe=None,
 ) -> str:
     """``containers``: None = not checked; str = the docker error; else
     ``([(container, state text or None), ...], [(docker name, skip reason), ...])``."""
@@ -112,7 +115,53 @@ def format_doctor(
             )
         for name, why in skipped:
             lines.append(f"nsys container {name}: skipped ({why})")
+    if counters is not None and (
+        caps.platform == "tegra" or counters.source == "cupti"
+    ):
+        lines.extend(_counters_doctor_lines(caps, counters, probe))
     return "\n".join(lines)
+
+
+def _doctor_probe(caps, counters, probe_fn):
+    """Test-run the helper. Jetson: device 0. Servers: each GPU in order, first ok wins
+    (a container started with ``--gpus N`` sees only some GPUs); else the first failure."""
+    if caps.platform == "tegra":
+        return probe_fn(counters.cmd, device=0, uuid=None)
+    first = None
+    for g in caps.gpus:
+        p = probe_fn(counters.cmd, device=None, uuid=g.uuid)
+        p.gpu_index = g.index
+        if p.ok:
+            return p
+        if first is None:
+            first = p
+    return first
+
+
+def _counters_doctor_lines(caps, counters, probe) -> list[str]:
+    if counters.source == "cupti":
+        lines = [f"counters: cupti ({counters.cmd_source})"]
+        lines.append(f"  gso-pmsample command: {shlex.join(counters.cmd)}")
+        if probe is not None:
+            if probe.ok and probe.header is not None:
+                h = probe.header
+                kinds = [k for k in h.fields if k not in h.dropped]
+                gpu = f"GPU {probe.gpu_index}, " if probe.gpu_index is not None else ""
+                lines.append(
+                    f"  test run: {gpu}chip {h.chip}, trigger {h.trigger}, "
+                    f"kinds {' '.join(kinds)}"
+                )
+                for kind, why in h.dropped.items():
+                    lines.append(f"  dropped {kind}: {why}")
+            else:
+                lines.append(f"  test run failed: {probe.error}")
+    else:
+        lines = [f"counters: none - {counters.reason}"]
+    if caps.platform == "tegra":
+        lines.append(
+            '  sudoers (unattended runs): install a root-owned copy, see "gso cupti build"'
+        )
+    return lines
 
 
 def _positive_float(text: str) -> float:
@@ -185,6 +234,9 @@ def build_collection(args):
         print(f"gso: {resolved}", file=sys.stderr)
         raise SystemExit(1 if not caps.gpus else 2)  # no GPU is not a usage error
     args.gpu = resolved
+    caps.counters = select_counters(
+        caps, getattr(args, "counters", "auto"), getattr(args, "pmsample_cmd", None)
+    )
     if caps.dcgm.warning:
         print(f"gso: warning: {caps.dcgm.warning}", file=sys.stderr)
     buffer = RingBuffer(live_buffer_capacity(args.interval, args.dcgm_interval_ms))
@@ -391,6 +443,19 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="GPU index passed to dcgmi -i (differs from the host index in a container)",
     )
+    doc.add_argument(
+        "--counters",
+        choices=("auto", "dcgm", "cupti", "none"),
+        default="auto",
+        help="counter source: auto = cupti on Jetson, dcgm on servers (default auto)",
+    )
+    doc.add_argument(
+        "--pmsample-cmd",
+        default=None,
+        help='gso-pmsample command, e.g. "docker exec -i gso-cupti gso-pmsample". '
+        "Default: $GSO_PMSAMPLE_CMD, else the gso-cupti container (server) or the "
+        "installed/built helper (Jetson)",
+    )
     live = sub.add_parser(
         "live",
         help="live metrics screen for one GPU",
@@ -418,7 +483,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--dcgm-interval-ms",
         type=_dcgm_interval_ms,
         default=1000,
-        help="DCGM sampling interval in ms, >= 100 (default 1000)",
+        help="DCGM / CUPTI counter interval in ms, >= 100 (default 1000)",
+    )
+    live.add_argument(
+        "--counters",
+        choices=("auto", "dcgm", "cupti", "none"),
+        default="auto",
+        help="counter source: auto = cupti on Jetson, dcgm on servers (default auto)",
+    )
+    live.add_argument(
+        "--pmsample-cmd",
+        default=None,
+        help='gso-pmsample command, e.g. "docker exec -i gso-cupti gso-pmsample". '
+        "Default: $GSO_PMSAMPLE_CMD, else the gso-cupti container (server) or the "
+        "installed/built helper (Jetson)",
     )
     live.add_argument(
         "--dcgmi-cmd",
@@ -472,6 +550,7 @@ def build_parser() -> argparse.ArgumentParser:
         cli_bench,
         cli_capture,
         cli_compare,
+        cli_cupti,
         cli_dcgm,
         cli_nsys_wrap,
         cli_report,
@@ -483,6 +562,7 @@ def build_parser() -> argparse.ArgumentParser:
     cli_compare.add_parser(sub)
     cli_report.add_parser(sub)
     cli_dcgm.add_parser(sub)
+    cli_cupti.add_parser(sub)
     cli_nsys_wrap.add_parser(sub)
     return parser
 
@@ -588,18 +668,33 @@ def main(
             from gso.tegra import query_power_mode
 
             power_mode = query_power_mode()
+        from gso.capability import effective_counters
+
+        caps.counters = select_counters(caps, args.counters, args.pmsample_cmd)
+        counters = effective_counters(caps)
+        probe = None
+        if counters.source == "cupti" and caps.gpus:
+            from gso.counters import probe_counters
+
+            probe = _doctor_probe(caps, counters, probe_counters)
         print(
             format_doctor(
                 caps,
                 dcgmi=(shlex.join(dcgmi_cmd), source),
                 containers=_doctor_containers(),
                 power_mode=power_mode,
+                counters=counters,
+                probe=probe,
             )
         )
     if args.command == "dcgm":
         from gso import cli_dcgm
 
         return cli_dcgm.run(args)
+    if args.command == "cupti":
+        from gso import cli_cupti
+
+        return cli_cupti.run(args)
     if args.command == "nsys-wrap":
         from gso import cli_nsys_wrap
 

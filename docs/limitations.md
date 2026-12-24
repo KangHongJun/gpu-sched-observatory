@@ -52,6 +52,16 @@ without root. Nothing was re-verified on other GPUs, drivers or nsys versions.
   gso, but the outage leaves a gap in the data. In one test, restarting the container gave a
   1.7 s gap. A bench run reports a recovered outage in `telemetry_errors`.
 
+## Device counters (CUPTI)
+
+- On Jetson Orin, SM and Tensor Core activity comes from CUPTI PM sampling through the
+  `gso-pmsample` helper, which runs with root (`sudo -n`). The metrics are `cupti.*`;
+  which of them exist depends on the chip, and a missing one is `N/A`, never `0`.
+- **The counters are exclusive.** While gso samples a GPU, Nsight Compute, Nsight Systems
+  GPU metrics and DCGM profiling on that GPU fail.
+- The CUPTI path on servers (`gso cupti start`, `--counters cupti`) is **untested on
+  hardware**. Servers use DCGM by default.
+
 ## Per-process numbers
 
 - **Device counters cannot be split by PID.** DCGM counters belong to the device, not to a

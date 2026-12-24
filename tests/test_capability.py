@@ -648,3 +648,32 @@ def test_detect_tegra_without_gpu_adds_reason(tmp_path):
     assert caps.platform == "nvml"
     assert "NVML init failed" in caps.nvml_error
     assert "no Tegra GPU found" in caps.nvml_error
+
+
+def _caps_for(platform, counters=None):
+    kw = {} if counters is None else {"counters": counters}
+    return Capabilities(
+        gpus=[],
+        dcgm=DcgmStatus(False, "x", {}),
+        nsys_path=None,
+        is_root=False,
+        mps_active=False,
+        platform=platform,
+        **kw,
+    )
+
+
+def test_effective_counters_default_server_is_dcgm():
+    assert capability.effective_counters(_caps_for("nvml")).source == "dcgm"
+
+
+def test_effective_counters_default_tegra_stays_none():
+    c = capability.effective_counters(_caps_for("tegra"))
+    assert c.source == "none" and not c.reason
+
+
+def test_effective_counters_keeps_selected_and_reasoned():
+    cupti = capability.CountersStatus("cupti", ["h"], "env")
+    assert capability.effective_counters(_caps_for("tegra", cupti)) is cupti
+    off = capability.CountersStatus(reason="turned off (--counters none)")
+    assert capability.effective_counters(_caps_for("nvml", off)) is off

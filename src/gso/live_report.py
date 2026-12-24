@@ -23,6 +23,7 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
+from gso.counters import CUPTI_METRIC, DCGM_METRIC
 from gso.record import Record, from_json
 
 PHASE_QUANTUM_MIB = 256
@@ -172,6 +173,13 @@ def build(
         else:
             proc[r.metric][r.pid].append((t, r.value))
     t0, t1 = recs[0].ts_ns / 1e9, recs[-1].ts_ns / 1e9
+    has_dcgm = any(m.startswith("dcgm.") for m in dev)
+    has_cupti = any(m.startswith("cupti.") for m in dev)
+    counters = "DCGM" if has_dcgm else "CUPTI" if has_cupti else "-"
+    if counters == "CUPTI":
+        for kind, cupti in CUPTI_METRIC.items():
+            if cupti in dev:
+                dev[DCGM_METRIC[kind]] = dev.pop(cupti)
 
     first: dict[int, float] = {}
     for by in proc.values():
@@ -247,12 +255,13 @@ def build(
         )
         for src in ("gpu.", "dcgm.")
     }
-    charts = _charts(dev, proc, order, label, t0, t1)
+    charts = _charts(dev, proc, order, label, t0, t1, counters)
     return {
         "gpu_uuid": uuid,
         "start_ns": recs[0].ts_ns,
         "end_ns": recs[-1].ts_ns,
         "span_s": t1 - t0,
+        "counters": counters,
         "interval_s": {"nvml": steps["gpu."], "dcgm": steps["dcgm."]},
         "active": {
             "start_s": a0 - t0,
@@ -289,7 +298,7 @@ def _downsample(pts, t0, t1, agg="mean"):
     return out
 
 
-def _charts(dev, proc, order, label, t0, t1) -> list[dict]:
+def _charts(dev, proc, order, label, t0, t1, counters="DCGM") -> list[dict]:
     def plines(metric, agg="mean"):
         return [
             {"name": label[pid], "data": _downsample(pts, t0, t1, agg)}
@@ -311,7 +320,7 @@ def _charts(dev, proc, order, label, t0, t1) -> list[dict]:
             100,
         ),
         (
-            "Device activity (DCGM) and NVML util",
+            f"Device activity ({'CUPTI' if counters == 'CUPTI' else 'DCGM'}) and NVML util",
             "%",
             1,
             dline("dcgm.sm_active", "SM active")
@@ -369,6 +378,7 @@ def to_text(r: dict, info: dict) -> str:
             if info["bad_lines"]
             else ""
         ),
+        f"counters: {r['counters']}",
         "",
         f"active window (a process was seen): +{_mins(act['start_s'])} .. +{_mins(act['end_s'])}",
     ]
